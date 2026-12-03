@@ -1,0 +1,58 @@
+{
+  "schema_version": "qcert.certificate.v1",
+  "status": "VERIFIED",
+  "lean_file": "/private/tmp/audit_tailbounds.lean",
+  "lean_file_sha256": "c811aec5ce2254643ba6b31d16c392412ff45614127352459fa2508b95008080",
+  "deepmind_repo_commit": "489edc7039aa4cdded53724b39ea90e33d2c88b4",
+  "lean_toolchain": "leanprover/lean4:v4.35.0",
+  "elapsed_seconds": 6.731,
+  "permitted_axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+  ],
+  "theorem_axioms": {
+    "ResourceCounting.expectedControlCost_toControl": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.eraseCost_costInterp": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.exceedProb_le_markov": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.exceedProb_le_chernoff": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.MGFBound.exceedProb_le": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.MGFBound.qWhile_geometric": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.TailBoundsExamples.rusLoop_mgfBound": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "ResourceCounting.TailBoundsExamples.rusLoop_exceedProb_le": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ]
+  },
+  "disallowed_axioms": [],
+  "return_code": 0
+}
