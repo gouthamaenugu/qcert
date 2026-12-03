@@ -79,7 +79,7 @@ def _emit_dynamic_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> s
             _flush_gates()
             if isinstance(op, MeasureOp):
                 segments.append(
-                    f"DynamicCircuit.measure {var_ns}.{op.cvar} (QRegister.singleton {op.wire})"
+                    f"DynamicCircuit.measure {var_ns}.«{op.cvar}» (QRegister.singleton {op.wire})"
                 )
             elif isinstance(op, IfBranchOp):
                 pred = op.condition.to_lean_predicate(var_ns)
@@ -89,7 +89,7 @@ def _emit_dynamic_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> s
                     f"DynamicCircuit.qIf ({pred})\n{indent}  ({t_expr})\n{indent}  ({e_expr})"
                 )
             else:
-                raise ValueError(f"Op {type(op).__name__} requires QProg backend")
+                raise TypeError(f"Op {type(op).__name__} requires QProg backend")
     _flush_gates()
 
     expr = segments[-1]
@@ -98,7 +98,15 @@ def _emit_dynamic_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> s
     return expr
 
 
-def _emit_qprog_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> str:
+def _emit_qprog_ops(
+    ops: tuple[Op, ...], num_qubits: int, reset_scratch: str, indent: str = "  "
+) -> str:
+    """Lower local resets to the register reset measurement followed by `.assign scratch 0`.
+
+    Their ControlCostModel cost is
+    `measurementCost(register.resetMeasurement.toMeasurement) + assignmentCost`.
+    The lowering introduces neither a `qIf` nor a unitary X.
+    """
     if not ops:
         return "QProg.skip"
 
@@ -108,7 +116,8 @@ def _emit_qprog_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> str
     def _flush_gates() -> None:
         nonlocal gate_buf
         if gate_buf:
-            segments.append(f"({_emit_circuit_seq(gate_buf, indent + '  ')}).compile")
+            circuit = _emit_circuit_seq(gate_buf, indent + "  ")
+            segments.append(f"({circuit} : Circuit {num_qubits}).compile")
             gate_buf = []
 
     for op in ops:
@@ -118,18 +127,25 @@ def _emit_qprog_ops(ops: tuple[Op, ...], var_ns: str, indent: str = "  ") -> str
             _flush_gates()
             if isinstance(op, MeasureOp):
                 segments.append(
-                    f"QProg.measureRegister {var_ns}.{op.cvar} (QRegister.singleton {op.wire})"
+                    f"QProg.measureRegister CVar.«{op.cvar}» "
+                    f"(QRegister.singleton (n := {num_qubits}) {op.wire})"
                 )
             elif isinstance(op, ResetOp):
-                segments.append("QProg.qSet")
+                if op.wire is None:
+                    segments.append("QProg.qSet")
+                else:
+                    segments.append(
+                        f"QProg.resetRegister CVar.{reset_scratch} "
+                        f"(QRegister.singleton (n := {num_qubits}) {op.wire})"
+                    )
             elif isinstance(op, IfBranchOp):
-                pred = op.condition.to_lean_predicate(var_ns)
-                t_expr = _emit_qprog_ops(op.then_ops, var_ns, indent + "  ")
-                e_expr = _emit_qprog_ops(op.else_ops, var_ns, indent + "  ")
+                pred = op.condition.to_lean_predicate("CVar")
+                t_expr = _emit_qprog_ops(op.then_ops, num_qubits, reset_scratch, indent + "  ")
+                e_expr = _emit_qprog_ops(op.else_ops, num_qubits, reset_scratch, indent + "  ")
                 segments.append(f"QProg.qIf ({pred})\n{indent}  ({t_expr})\n{indent}  ({e_expr})")
             elif isinstance(op, WhileLoopOp):
-                pred = op.condition.to_lean_predicate(var_ns)
-                b_expr = _emit_qprog_ops(op.body_ops, var_ns, indent + "  ")
+                pred = op.condition.to_lean_predicate("CVar")
+                b_expr = _emit_qprog_ops(op.body_ops, num_qubits, reset_scratch, indent + "  ")
                 segments.append(f"QProg.qWhile ({pred})\n{indent}  ({b_expr})")
     _flush_gates()
 
@@ -209,7 +225,7 @@ def _emit_dynamic_module(
     from qcert.ir import ResourceSummary
 
     assert isinstance(summary, ResourceSummary)
-    var_constructors = "\n".join(f"  | {v}" for v in ir.classical_vars) or "  | c0"
+    var_constructors = "\n".join(f"  | «{v}»" for v in ir.classical_vars) or "  | c0"
     body = _emit_dynamic_ops(ir.ops, "CVar", indent="  ")
     audit = ""
     if include_axiom_audit:
@@ -261,15 +277,22 @@ def _emit_qprog_module(
     from qcert.ir import ResourceSummary
 
     assert isinstance(summary, ResourceSummary)
-    var_constructors = "\n".join(f"  | {v}" for v in ir.classical_vars) or "  | c0"
-    body = _emit_qprog_ops(ir.ops, "CVar", indent="  ")
+    reset_scratch = "c_reset_scratch"
+    while reset_scratch in ir.classical_vars:
+        reset_scratch += "_"
+    constructors = [f"  | «{v}»" for v in ir.classical_vars]
+    if ir.has_local_resets:
+        constructors.append(f"  | {reset_scratch}")
+    var_constructors = "\n".join(constructors) or "  | c0"
+    body = _emit_qprog_ops(ir.ops, ir.num_qubits, reset_scratch)
 
     return f"""/-
 Auto-generated by `qcert` for `google-deepmind/formal-quantum-computation` (Lean 4.35).
-Looped QHL program | Qubits: {ir.num_qubits} | Loops: {summary.loops} | Measurements: {summary.measurements}
+QHL program | Qubits: {ir.num_qubits} | Loops: {summary.loops} | Measurements: {summary.measurements}
 -/
 import QuantumComputation.Circuits.Basic
 import QuantumComputation.Registers.Measurement
+import QuantumComputation.Registers.Reset
 import QuantumComputation.QuantumHoareLogic.ResourceCounting.Loops
 
 open Operator QProg
@@ -277,7 +300,7 @@ open scoped QProg.Notation
 
 namespace {ns}
 
-/-- Classical variables for measurement & loop guards. -/
+/-- Classical variables for measurement, guards, and reset scratch storage. -/
 inductive CVar where
 {var_constructors}
   deriving DecidableEq, Repr

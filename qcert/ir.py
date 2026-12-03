@@ -13,8 +13,10 @@ and standard exact Clifford+T decompositions proved in `QuantumComputation`:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Literal, Union
+from typing import Literal
 
 PrimitiveGateName = Literal["X", "Y", "Z", "H", "S", "T", "CNOT", "SWAP", "TOFF"]
 
@@ -46,10 +48,10 @@ class GateOp:
             raise ValueError(
                 f"Gate {self.gate} expects {expected} wires, got {len(self.wires)}"
             )
+        if any(type(w) is not int or w < 0 for w in self.wires):
+            raise ValueError(f"Wire indices must be non-negative integers: {self.wires}")
         if len(set(self.wires)) != len(self.wires):
             raise ValueError(f"Gate {self.gate} wires must be distinct: {self.wires}")
-        if any(w < 0 for w in self.wires):
-            raise ValueError(f"Negative wire index in {self.wires}")
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,7 @@ class ClassicalCondition:
     value: int
 
     def to_lean_predicate(self, var_type_prefix: str = "") -> str:
-        ref = f"{var_type_prefix}.{self.cvar}" if var_type_prefix else self.cvar
+        ref = f"{var_type_prefix}.«{self.cvar}»" if var_type_prefix else self.cvar
         op_map = {
             "==": "=",
             "!=": "≠",
@@ -108,7 +110,17 @@ class WhileLoopOp:
     body_ops: tuple[Op, ...]
 
 
-Op = Union[GateOp, MeasureOp, ResetOp, IfBranchOp, WhileLoopOp]
+Op = GateOp | MeasureOp | ResetOp | IfBranchOp | WhileLoopOp
+
+
+def _walk_ops(ops: tuple[Op, ...]) -> Iterator[Op]:
+    for op in ops:
+        yield op
+        if isinstance(op, IfBranchOp):
+            yield from _walk_ops(op.then_ops)
+            yield from _walk_ops(op.else_ops)
+        elif isinstance(op, WhileLoopOp):
+            yield from _walk_ops(op.body_ops)
 
 
 @dataclass(frozen=True)
@@ -130,17 +142,17 @@ class CostPolicy:
         return self.gate_weights.get(gate, 0)
 
     @classmethod
-    def t_count(cls) -> "CostPolicy":
+    def t_count(cls) -> CostPolicy:
         """Pure T-gate count (Toffoli = 4 T gates in standard fault-tolerant decomposition)."""
         return cls(name="t_count", gate_weights={"T": 1, "TOFF": 4})
 
     @classmethod
-    def t_gate_only(cls) -> "CostPolicy":
+    def t_gate_only(cls) -> CostPolicy:
         """Strict primitive T-gate count (T = 1, all others = 0)."""
         return cls(name="t_gate_only", gate_weights={"T": 1})
 
     @classmethod
-    def all_gates(cls) -> "CostPolicy":
+    def all_gates(cls) -> CostPolicy:
         """Unit cost per primitive gate."""
         return cls(
             name="all_gates",
@@ -150,7 +162,7 @@ class CostPolicy:
     @classmethod
     def ftqc_with_control(
         cls, t_weight: int = 1, toff_weight: int = 4, measure_weight: int = 1, branch_weight: int = 1
-    ) -> "CostPolicy":
+    ) -> CostPolicy:
         """Joint quantum + classical control-flow cost model."""
         return cls(
             name="ftqc_with_control",
@@ -190,35 +202,41 @@ class QuantumProgramIR:
     source_format: str = "openqasm3"
 
     def __post_init__(self) -> None:
-        if self.num_qubits < 1:
-            raise ValueError("num_qubits must be >= 1")
-        self._validate_ops(self.ops)
-
-    def _validate_ops(self, ops: tuple[Op, ...]) -> None:
+        if type(self.num_qubits) is not int or self.num_qubits < 1:
+            raise ValueError("num_qubits must be a positive integer")
+        for name in self.classical_vars:
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"Invalid classical variable name: {name!r}")
         known_vars = set(self.classical_vars)
+        if len(known_vars) != len(self.classical_vars):
+            raise ValueError("Duplicate classical variable name")
+        self._validate_ops(self.ops, known_vars)
+
+    def _validate_wire(self, wire: int) -> None:
+        if type(wire) is not int or not 0 <= wire < self.num_qubits:
+            raise ValueError(f"Wire {wire} out of range for {self.num_qubits}-qubit circuit")
+
+    def _validate_ops(self, ops: tuple[Op, ...], known_vars: set[str]) -> None:
         for op in ops:
             if isinstance(op, GateOp):
-                for w in op.wires:
-                    if w >= self.num_qubits:
-                        raise ValueError(
-                            f"Wire {w} out of range for {self.num_qubits}-qubit circuit"
-                        )
+                for wire in op.wires:
+                    self._validate_wire(wire)
             elif isinstance(op, MeasureOp):
-                if op.wire < 0 or op.wire >= self.num_qubits:
-                    raise ValueError(
-                        f"Measurement wire {op.wire} out of range for {self.num_qubits} qubits"
-                    )
+                self._validate_wire(op.wire)
                 if op.cvar not in known_vars:
                     raise ValueError(f"Unknown classical variable: {op.cvar}")
+            elif isinstance(op, ResetOp):
+                if op.wire is not None:
+                    self._validate_wire(op.wire)
             elif isinstance(op, IfBranchOp):
                 if op.condition.cvar not in known_vars:
                     raise ValueError(f"Unknown guard variable: {op.condition.cvar}")
-                self._validate_ops(op.then_ops)
-                self._validate_ops(op.else_ops)
+                self._validate_ops(op.then_ops, known_vars)
+                self._validate_ops(op.else_ops, known_vars)
             elif isinstance(op, WhileLoopOp):
                 if op.condition.cvar not in known_vars:
                     raise ValueError(f"Unknown loop guard variable: {op.condition.cvar}")
-                self._validate_ops(op.body_ops)
+                self._validate_ops(op.body_ops, known_vars)
 
     @property
     def is_static_circuit(self) -> bool:
@@ -226,33 +244,15 @@ class QuantumProgramIR:
 
     @property
     def has_loops(self) -> bool:
-        def _has_loop(ops: tuple[Op, ...]) -> bool:
-            for op in ops:
-                if isinstance(op, WhileLoopOp):
-                    return True
-                if isinstance(op, IfBranchOp) and (
-                    _has_loop(op.then_ops) or _has_loop(op.else_ops)
-                ):
-                    return True
-            return False
-
-        return _has_loop(self.ops)
+        return any(isinstance(op, WhileLoopOp) for op in _walk_ops(self.ops))
 
     @property
     def has_resets(self) -> bool:
-        def _has_reset(ops: tuple[Op, ...]) -> bool:
-            for op in ops:
-                if isinstance(op, ResetOp):
-                    return True
-                if isinstance(op, IfBranchOp) and (
-                    _has_reset(op.then_ops) or _has_reset(op.else_ops)
-                ):
-                    return True
-                if isinstance(op, WhileLoopOp) and _has_reset(op.body_ops):
-                    return True
-            return False
+        return any(isinstance(op, ResetOp) for op in _walk_ops(self.ops))
 
-        return _has_reset(self.ops)
+    @property
+    def has_local_resets(self) -> bool:
+        return any(isinstance(op, ResetOp) and op.wire is not None for op in _walk_ops(self.ops))
 
     def summarize(self) -> ResourceSummary:
         """Compute worst-case syntactic counts matching `DynamicCircuit.count`."""

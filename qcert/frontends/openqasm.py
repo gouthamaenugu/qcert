@@ -5,8 +5,8 @@ Supports:
 - Register declarations: `qubit[n] q;`, `bit[m] c;`, `qreg q[n];`, `creg c[m];`
 - Clifford+T gates (+ automatic exact expansion of `sdg`, `tdg`, `cz`, `id`)
 - Mid-circuit measurements: `c[0] = measure q[0];` and `measure q[0] -> c[0];`
-- Reset: `reset q;`
-- Classical branching: `if (c[0] == 1) { ... } else { ... }`
+- Reset: `reset q;` and `reset q[0];`
+- Classical branching: `if (c[0] == 1) { ... } else { ... }`, including bit predicates
 - Classical repeat-until-success loops: `while (c[0] != 0) { ... }`
 """
 
@@ -41,7 +41,8 @@ _TOKEN_SPEC = [
     ("STRING", r'"[^"]*"'),
     ("ARROW", r"->"),
     ("COMP", r"==|!=|<=|>=|<|>"),
-    ("NUMBER", r"\d+(?:\.\d+)?"),
+    ("NOT", r"!"),
+    ("NUMBER", r"-?\d+(?:\.\d+)?"),
     ("IDENT", r"[A-Za-z_][A-Za-z0-9_]*"),
     ("LBRACK", r"\["),
     ("RBRACK", r"\]"),
@@ -102,12 +103,16 @@ class _QASMParser:
     def _add_qreg(self, name: str, size: int) -> None:
         if name in self.qregs:
             raise ValueError(f"Duplicate quantum register '{name}'")
+        if size < 1:
+            raise ValueError(f"Quantum register '{name}' must have positive size")
         self.qregs[name] = (self.total_qubits, size)
         self.total_qubits += size
 
     def _add_creg(self, name: str, size: int) -> None:
         if name in self.cregs:
             raise ValueError(f"Duplicate classical register '{name}'")
+        if size < 1:
+            raise ValueError(f"Classical register '{name}' must have positive size")
         self.cregs[name] = size
         if size == 1:
             self.classical_vars.append(name)
@@ -143,9 +148,11 @@ class _QASMParser:
             if index < 0 or index >= size:
                 raise ValueError(f"Bit index {reg}[{index}] out of range (size {size})")
             return reg if size == 1 and index == 0 else f"{reg}_{index}"
-        if size == 1:
-            return reg
-        return f"{reg}_0"
+        if size != 1:
+            raise ValueError(
+                f"Multi-bit classical register '{reg}' has width {size}; explicit index required"
+            )
+        return reg
 
     def parse(self) -> QuantumProgramIR:
         ops = self._parse_block(top_level=True)
@@ -218,17 +225,17 @@ class _QASMParser:
                     self._pop()
                 self._pop("SEMI")
             elif val == "reset":
-                self._pop("IDENT", "reset")
-                reg = self._pop("IDENT").value
-                wire: int | None = None
-                if self._peek() and self._peek().kind == "LBRACK":  # type: ignore[union-attr]
-                    self._pop("LBRACK")
-                    idx = int(self._pop("NUMBER").value)
-                    self._pop("RBRACK")
-                    base, _ = self.qregs[reg]
-                    wire = base + idx
+                self._pop()
+                following = self._peek(1)
+                if following is not None and following.kind == "SEMI":
+                    reg = self._pop("IDENT").value
+                    if reg not in self.qregs:
+                        raise ValueError(f"Unknown quantum register '{reg}'")
+                    base, size = self.qregs[reg]
+                    ops.extend(ResetOp(wire) for wire in range(base, base + size))
+                else:
+                    ops.append(ResetOp(self._resolve_qubit()))
                 self._pop("SEMI")
-                ops.append(ResetOp(wire=wire))
             elif val == "measure":
                 # OpenQASM 2 style: measure q[0] -> c[0];
                 self._pop("IDENT", "measure")
@@ -261,9 +268,23 @@ class _QASMParser:
 
     def _parse_condition(self) -> ClassicalCondition:
         self._pop("LPAREN")
+        tok = self._peek()
+        negated = tok is not None and tok.kind == "NOT"
+        if negated:
+            self._pop("NOT")
         cvar = self._resolve_cvar()
+        tok = self._peek()
+        if tok is not None and tok.kind == "RPAREN":
+            self._pop("RPAREN")
+            return ClassicalCondition(cvar, "==", int(not negated))
+        if negated:
+            raise ValueError("Expected ')' after negated classical bit")
         comp = self._pop("COMP").value
-        val = int(self._pop("NUMBER").value)
+        rhs = self._peek()
+        if rhs is not None and rhs.value in ("true", "false"):
+            val = int(self._pop().value == "true")
+        else:
+            val = int(self._pop("NUMBER").value)
         self._pop("RPAREN")
         return ClassicalCondition(cvar=cvar, op=comp, value=val)  # type: ignore[arg-type]
 
@@ -274,7 +295,6 @@ class _QASMParser:
             self._pop("RBRACE")
             return body
         # Single-statement body (OpenQASM 2 `if (c == 1) x q[0];`)
-        single_parser_end = self.idx
         # Parse exactly one statement by consuming up to matching `;`
         sub_tokens: list[_Token] = []
         while self._peek() is not None:
@@ -287,7 +307,6 @@ class _QASMParser:
         sub.total_qubits = self.total_qubits
         sub.cregs = self.cregs
         sub.classical_vars = self.classical_vars
-        _ = single_parser_end
         return sub._parse_block(top_level=True)
 
     def _parse_if(self) -> IfBranchOp:
@@ -315,7 +334,10 @@ def parse_openqasm(source: str, name: str = "CircuitExample") -> QuantumProgramI
 
 def emit_openqasm3(ir: QuantumProgramIR) -> str:
     """Emit standard OpenQASM 3.0 from a `QuantumProgramIR`."""
-    lines = ["OPENQASM 3.0;", 'include "stdgates.inc";', f"qubit[{ir.num_qubits}] q;"]
+    qreg = "q"
+    while qreg in ir.classical_vars:
+        qreg += "_"
+    lines = ["OPENQASM 3.0;", 'include "stdgates.inc";', f"qubit[{ir.num_qubits}] {qreg};"]
     for cvar in ir.classical_vars:
         lines.append(f"bit {cvar};")
 
@@ -334,12 +356,12 @@ def emit_openqasm3(ir: QuantumProgramIR) -> str:
     def _emit_ops(ops: tuple[Op, ...], indent: str) -> None:
         for op in ops:
             if isinstance(op, GateOp):
-                args = ", ".join(f"q[{w}]" for w in op.wires)
+                args = ", ".join(f"{qreg}[{w}]" for w in op.wires)
                 lines.append(f"{indent}{gate_to_qasm[op.gate]} {args};")
             elif isinstance(op, MeasureOp):
-                lines.append(f"{indent}{op.cvar} = measure q[{op.wire}];")
+                lines.append(f"{indent}{op.cvar} = measure {qreg}[{op.wire}];")
             elif isinstance(op, ResetOp):
-                target = f"q[{op.wire}]" if op.wire is not None else "q"
+                target = f"{qreg}[{op.wire}]" if op.wire is not None else qreg
                 lines.append(f"{indent}reset {target};")
             elif isinstance(op, IfBranchOp):
                 lines.append(f"{indent}if ({op.condition.to_qasm()}) {{")
