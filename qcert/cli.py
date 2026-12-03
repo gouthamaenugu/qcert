@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
+import subprocess
 import sys
 from fractions import Fraction
 from pathlib import Path
@@ -21,7 +23,11 @@ from qcert.analysis.tail_sim import (
     geometric_rus_tail_report,
 )
 from qcert.backends.lean4 import emit_lean4
-from qcert.extractors.lean4_parser import extract_circuits_from_lean
+from qcert.extractors.lean4_parser import (
+    extract_circuits_from_lean,
+    format_discovery_report_json,
+    inspect_deepmind_discoveries,
+)
 from qcert.frontends.openqasm import emit_openqasm3, parse_openqasm
 from qcert.verifier.runner import verify_lean_file
 
@@ -45,6 +51,24 @@ def _cmd_transpile(args: argparse.Namespace) -> int:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
+    if args.discoveries:
+        if args.repo is None or args.input is not None:
+            print("Use extract --discoveries --repo PATH without a Lean file.", file=sys.stderr)
+            return 2
+        try:
+            reports = inspect_deepmind_discoveries(args.repo)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print(f"Could not inspect discoveries: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(
+            [json.loads(format_discovery_report_json(report)) for report in reports],
+            indent=2,
+            ensure_ascii=False,
+        ))
+        return 0
+    if args.input is None or args.repo is not None:
+        print("Use extract FILE or extract --discoveries --repo PATH.", file=sys.stderr)
+        return 2
     src = Path(args.input).read_text(encoding="utf-8")
     circuits = extract_circuits_from_lean(src)
     if not circuits:
@@ -76,16 +100,31 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    cert = verify_lean_file(Path(args.lean_file), Path(args.repo))
-    data = cert.to_dict()
+    mode = args.mode or ("sandbox" if platform.system() == "Linux" else "local")
+    cert = verify_lean_file(
+        Path(args.lean_file), Path(args.repo), mode=mode, require_sandbox=args.require_sandbox,
+        docker_image=args.docker_image, expected_targets=args.target,
+        allow_empty_targets=args.allow_empty_targets,
+    )
+    data = json.dumps(cert.to_dict(), indent=2)
     if args.cert:
-        Path(args.cert).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(data, indent=2))
-    if cert.status != "VERIFIED":
-        if cert.stderr:
-            print(cert.stderr, file=sys.stderr)
-        return 1
-    return 0
+        try:
+            destination = Path(args.cert)
+            source = Path(args.lean_file)
+            if destination.resolve().is_relative_to(Path(args.repo).resolve()):
+                raise ValueError("The certificate path points into the reference checkout")
+            if source.exists() and destination.exists() and destination.samefile(source):
+                raise ValueError("The certificate path points to the Lean input")
+            destination.write_text(data + "\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            print(f"Could not write certificate: {exc}", file=sys.stderr)
+            return 2
+    print(data)
+    if cert.exit_code:
+        diagnostics = "\n".join(part.strip() for part in (cert.stdout, cert.stderr) if part.strip())
+        if diagnostics:
+            print(diagnostics, file=sys.stderr)
+    return cert.exit_code
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
@@ -125,13 +164,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.set_defaults(func=_cmd_transpile)
 
     p_ex = sub.add_parser("extract", help="Extract DeepMind Lean 4 Circuits into OpenQASM 3.")
-    p_ex.add_argument("input", help="Input .lean file")
+    p_ex.add_argument("input", nargs="?", help="Input .lean file")
     p_ex.add_argument("--json", action="store_true", help="Emit JSON audit + OpenQASM 3")
+    p_ex.add_argument("--discoveries", action="store_true", help="Inspect pinned DeepMind discoveries")
+    p_ex.add_argument("--repo", type=Path, help="Reference checkout for --discoveries")
     p_ex.set_defaults(func=_cmd_extract)
 
     p_vf = sub.add_parser("verify", help="Verify a Lean 4 file with kernel + axiom audit.")
     p_vf.add_argument("lean_file", help="Lean 4 file to verify")
     p_vf.add_argument("--repo", required=True, help="Path to formal-quantum-computation checkout")
+    p_vf.add_argument("--mode", choices=("local", "sandbox"),
+                      help="Defaults to sandbox on Linux and local elsewhere")
+    p_vf.add_argument("--require-sandbox", action="store_true", help="Require sandboxed kernel replay")
+    p_vf.add_argument("--docker-image", help="Use this Linux bubblewrap image for kernel replay")
+    p_vf.add_argument("--target", action="append", default=[], help="Require a local declaration")
+    p_vf.add_argument("--allow-empty-targets", action="store_true", help="Allow zero audited targets")
     p_vf.add_argument("--cert", help="Optional path to write JSON certificate")
     p_vf.set_defaults(func=_cmd_verify)
 

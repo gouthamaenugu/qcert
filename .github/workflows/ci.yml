@@ -1,0 +1,80 @@
+name: qcert CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    env:
+      QCERT_SANDBOX_IMAGE: qcert-bwrap-lean435:v4.35.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install qcert and test dependencies
+        run: python -m pip install -e ".[dev,qiskit,cirq]"
+      - name: Lint
+        run: ruff check qcert tests
+
+      - name: Check out the pinned Lean reference
+        uses: actions/checkout@v4
+        with:
+          repository: google-deepmind/formal-quantum-computation
+          ref: a88de8ff65d78af564b2373088ca369dc95f6547
+          path: formal-quantum-computation
+          persist-credentials: false
+      - name: Install elan
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/elan-init.sh" https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+          sh "$RUNNER_TEMP/elan-init.sh" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build the Lean reference
+        working-directory: formal-quantum-computation
+        run: |
+          elan toolchain install "$(cat lean-toolchain)"
+          lake exe cache get
+          lake build QuantumComputation
+      - name: Build the Linux kernel replay image
+        run: docker build -f docker/Dockerfile.bwrap-lean435 -t "$QCERT_SANDBOX_IMAGE" docker
+
+      - name: Run the integration suite
+        env:
+          QCERT_FQC_REPO: ${{ github.workspace }}/formal-quantum-computation
+        run: pytest -q --require-live-lean
+
+      - name: Check CLI exit codes and sandboxed replay of an upstream import
+        env:
+          QCERT_FQC_REPO: ${{ github.workspace }}/formal-quantum-computation
+        run: |
+          expect_exit() {
+            local expected="$1" actual=0
+            shift
+            "$@" || actual=$?
+            test "$actual" -eq "$expected"
+          }
+
+          for fixture in valid_no_print valid_def_only; do
+            expect_exit 0 qcert verify "tests/fixtures/$fixture.lean" --repo "$QCERT_FQC_REPO" --mode local
+          done
+          for fixture in unsound_sorry unused_local_axiom private_local_axiom custom_axiom_silent bad_syntax; do
+            expect_exit 1 qcert verify "tests/fixtures/$fixture.lean" --repo "$QCERT_FQC_REPO" --mode local
+          done
+          expect_exit 2 qcert verify tests/fixtures/missing.lean --repo "$QCERT_FQC_REPO" --mode local
+
+          candidate="$(mktemp --suffix=.lean)"
+          trap 'rm -f "$candidate"' EXIT
+          cat > "$candidate" <<'LEAN'
+          import QuantumComputation.Circuits.Basic
+          open Operator
+
+          theorem import_control (c : Circuit 1) : c = c := rfl
+          LEAN
+          qcert verify "$candidate" --repo "$QCERT_FQC_REPO" --require-sandbox \
+            --docker-image "$QCERT_SANDBOX_IMAGE" --target import_control

@@ -19,8 +19,6 @@ from qcert.extractors.lean4_parser import extract_circuits_from_lean
 from qcert.frontends.openqasm import emit_openqasm3, parse_openqasm
 from qcert.verifier.runner import parse_axioms, verify_lean_file
 
-WORKSPACE = Path(__file__).resolve().parents[2]
-DEEPMIND_REPO = WORKSPACE / "formal-quantum-computation"
 EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 
 
@@ -71,10 +69,8 @@ def test_parse_while_loop_openqasm() -> None:
     assert "noncomputable def prog : QProg CVar (2 ^ 2) :=" in lean_code
 
 
-def test_reverse_extract_deepmind_bell() -> None:
-    bell_lean = DEEPMIND_REPO / "QuantumComputation/Circuits/Examples/Bell.lean"
-    if not bell_lean.exists():
-        pytest.skip("Local formal-quantum-computation repo not found")
+def test_reverse_extract_deepmind_bell(fqc_repo: Path) -> None:
+    bell_lean = fqc_repo / "QuantumComputation/Circuits/Examples/Bell.lean"
     circuits = extract_circuits_from_lean(bell_lean.read_text(encoding="utf-8"))
     assert len(circuits) == 1
     c = circuits[0]
@@ -140,8 +136,7 @@ def test_cli_demo_smoke(capsys: pytest.CaptureFixture[str]) -> None:
     assert out["exact_exceed_prob"] == "27/512"
 
 
-@pytest.mark.skipif(not DEEPMIND_REPO.exists(), reason="DeepMind repo not cloned locally")
-def test_live_lean4_kernel_verification_static_and_dynamic(tmp_path: Path) -> None:
+def test_live_lean4_kernel_verification_static_and_dynamic(tmp_path: Path, fqc_repo: Path) -> None:
     """End-to-end test: transpile OpenQASM 3 -> Lean 4 and verify in DeepMind's real Lean 4.35 kernel."""
     for qasm_name, ns in [("bell_t.qasm", "BellT"), ("adaptive_branch.qasm", "AdaptiveBranch")]:
         src = (EXAMPLES_DIR / qasm_name).read_text(encoding="utf-8")
@@ -149,7 +144,7 @@ def test_live_lean4_kernel_verification_static_and_dynamic(tmp_path: Path) -> No
         lean_path = tmp_path / f"{ns}.lean"
         lean_path.write_text(emit_lean4(ir, namespace=ns), encoding="utf-8")
 
-        cert = verify_lean_file(lean_path, DEEPMIND_REPO)
+        cert = verify_lean_file(lean_path, fqc_repo)
         assert cert.status == "VERIFIED", f"Lean verification failed:\n{cert.stdout}\n{cert.stderr}"
         assert cert.disallowed_axioms == []
         assert len(cert.theorem_axioms) >= 2
