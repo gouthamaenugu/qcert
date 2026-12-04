@@ -41,6 +41,9 @@ jobs:
           elan toolchain install "$(cat lean-toolchain)"
           lake exe cache get
           lake build QuantumComputation
+          # Cached imports can be owner-readable only. The replay sandbox reads
+          # these libraries through a read-only mount in a separate user namespace.
+          chmod -R a+rX .lake/build/lib/lean .lake/packages/*/.lake/build/lib/lean
       - name: Build the Linux kernel replay image
         run: docker build -f docker/Dockerfile.bwrap-lean435 -t "$QCERT_SANDBOX_IMAGE" docker
 
