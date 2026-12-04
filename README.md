@@ -1,36 +1,120 @@
-# `qcert` — OpenQASM 3 / Qiskit / Cirq ↔ Google DeepMind Lean 4 Bridge & Certifier
+# qcert
 
-`qcert` is a lightweight, zero-dependency Python compiler, reverse extractor, tail-risk analyzer, and kernel-certificate verifier built for **[google-deepmind/formal-quantum-computation](https://github.com/google-deepmind/formal-quantum-computation)** (`arXiv:2611.09822`, Lean 4.35).
+qcert converts supported OpenQASM 3 circuits to Lean 4 modules for
+[Google DeepMind's formal-quantum-computation library](https://github.com/google-deepmind/formal-quantum-computation)
+and extracts supported static Lean `Circuit n` definitions back to OpenQASM 3.
+The Python core has no runtime dependencies. The optional `qcert[qiskit]`
+and `qcert[cirq]` extras enable Python adapters for supported circuits in
+those frameworks.
 
-## Why `qcert`?
-Google DeepMind open-sourced a landmark Lean 4 library for formally verifying quantum programs (`QuantumComputation`, `QuantumComputationSpecs`, and `discoveries`), yet 99% of quantum engineers write circuits in **OpenQASM 3, Qiskit, or Cirq**. `qcert` bridges that gap in both directions:
+## 60-second quickstart
 
-1. **Forward Compilation (`OpenQASM 3 / Qiskit / Cirq → DeepMind Lean 4`):** Automatically lowers Clifford+T circuits (including `sdg`, `tdg`, `cz`), mid-circuit measurements, classical `if/else` branches (`DynamicCircuit`), and `while` repeat-until-success loops (`QProg.qWhile`) into idiomatic Lean 4.35 modules with machine-checked `Circuit.count` / `DynamicCircuit.count` theorems.
-2. **Reverse Extraction (`DeepMind Lean 4 → OpenQASM 3 + Resource Audit`):** Parses verified Lean `Circuit n` definitions back into runnable OpenQASM 3 with exact T-count, Toffoli-count, and spacetime volume $Q \cdot T$.
-3. **Exact Tail-Risk & Chernoff-MGF Analysis (`qcert demo`):** Evaluates exact over-budget probability $\Pr(C > B)$ via rational arithmetic alongside optimal Chernoff–Cramér MGF bounds $\inf_{t>0} e^{-t(B+1)} \mathbb{E}[e^{t C}]$.
-4. **Kernel Verification & Axiom Auditing (`qcert verify`):** Runs `lake env lean` against a pinned `formal-quantum-computation` checkout, audits `#print axioms` against the strict Comparator allowlist `["propext", "Quot.sound", "Classical.choice"]`, rejects `sorryAx`, and outputs a SHA-256 JSON verification certificate.
-
-## 60-Second Quickstart
+From an empty working directory, with Python 3.11+ and uv installed:
 
 ```bash
-# Install in editable mode
-uv pip install -e ".[dev]"
+uv venv
+source .venv/bin/activate
+uv pip install qcert
 
-# 1. Inspect Paetznick-Svore 5/8 RUS tail risk vs Chernoff-MGF bound
 qcert demo rus --budget 3 --cost-per-attempt 1
-
-# 2. Compare equal-mean, equal-max adaptive circuits with opposite tail risk
 qcert demo equal-mean --budget 10
+qcert demo correlated --budget 10
 
-# 3. Transpile an OpenQASM 3 dynamic circuit into DeepMind Lean 4
-qcert transpile examples/adaptive_branch.qasm -o /tmp/AdaptiveBranch.lean
+cat > bell.qasm <<'QASM'
+OPENQASM 3.0;
+include "stdgates.inc";
+qubit[2] q;
+h q[0];
+cx q[0], q[1];
+QASM
 
-# 4. Machine-verify it with DeepMind's Lean 4.35 kernel + axiom audit
-qcert verify /tmp/AdaptiveBranch.lean --repo ../formal-quantum-computation --cert /tmp/cert.json
-
-# 5. Extract DeepMind's verified Bell circuit into OpenQASM 3
-qcert extract ../formal-quantum-computation/QuantumComputation/Circuits/Examples/Bell.lean
+qcert transpile bell.qasm -o Bell.lean --namespace Bell
+qcert extract Bell.lean --json
 ```
 
+The demos report exact rational probabilities for their calibration models.
+With unit attempt cost and success probability 5/8, the RUS demo reports an
+over-budget probability of 27/512 at budget 3. Extraction is static and
+limited to the supported circuit syntax. Its JSON includes the emitted
+OpenQASM 3 and resource counts.
+
+## Inspect discoveries and verify with Lean
+
+Use a checkout of DeepMind's library containing the pinned revision below.
+The verifier uses Lean `v4.35.0`. To build that reference checkout, run the
+following with [elan](https://github.com/leanprover/elan) installed on your PATH:
+
+```bash
+git clone https://github.com/google-deepmind/formal-quantum-computation.git
+FQC_REPO="$PWD/formal-quantum-computation"
+git -C "$FQC_REPO" checkout a88de8ff65d78af564b2373088ca369dc95f6547
+(
+  cd "$FQC_REPO"
+  elan toolchain install "$(cat lean-toolchain)"
+  lake exe cache get
+  lake build QuantumComputation
+)
+
+qcert extract --discoveries --repo "$FQC_REPO"
+qcert verify --mode local Bell.lean --repo "$FQC_REPO" --cert bell-local.json
+```
+
+Discovery inspection reads supported files from the pinned Git commit.
+Verification works from a private snapshot of the input and records its
+hash in the JSON receipt. A successful receipt identifies its trust tier:
+
+| Trust tier | `authoritative` | What ran |
+| --- | --- | --- |
+| `SANDBOXED_KERNEL_REPLAY` | `true` | Linux `bwrap` isolation and kernel replay of exported declarations using `leanexport` and `leanchecker`. |
+| `LOCAL_ELABORATION_AUDIT` | `false` | Local Lean elaboration and axiom audit. |
+
+For sandboxed replay through Docker, pull the image before the first run:
+
+```bash
+docker pull ghcr.io/gouthamaenugu11/qcert-bwrap-lean435:v4.35.0
+```
+
+You can also build the image from the root of a qcert source checkout:
+
+```bash
+docker build -f docker/Dockerfile.bwrap-lean435 -t qcert-bwrap-lean435:v4.35.0 docker
+```
+
+From the directory containing `Bell.lean`, use the built Lean checkout with
+a Docker engine that supports the verifier's Linux sandbox preflight:
+
+```bash
+qcert verify --docker Bell.lean --repo "$FQC_REPO" --cert bell-replay.json
+```
+
+## GitHub Action and badge
+
+In a workflow in the qcert checkout, put these steps in a Linux job. The
+example uses the quickstart's `Bell.lean` checked into the repository.
+The composite action verifies the file, writes a job summary, and generates
+an SVG badge from the receipt.
+
+```yaml
+- uses: actions/checkout@v4
+- uses: ./.github/actions/qcert-action
+  with:
+    lean-file: Bell.lean
+    require-sandbox: "true"
+    cert-out: bell-replay.json
+    badge-out: qcert-badge.svg
+- uses: actions/upload-artifact@v4
+  if: always()
+  with:
+    name: qcert-verification
+    path: |
+      bell-replay.json
+      qcert-badge.svg
+```
+
+After copying the generated SVG to your README's directory, embed it with
+`![qcert verification status](qcert-badge.svg)`. The green badge requires a
+successful authoritative receipt. A successful local audit has an amber badge.
+
 ## License
-Apache-2.0
+
+[Apache-2.0](LICENSE)
