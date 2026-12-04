@@ -1,0 +1,91 @@
+name: Publish qcert to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and smoke-test the distributions. Manual runs never publish.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Build and inspect distributions
+        run: |
+          uv build
+          python tests/test_packaging.py dist
+      - name: Smoke-test the installed wheel from an empty directory
+        shell: bash
+        run: |
+          wheel=( "$PWD"/dist/qcert-*.whl )
+          test "${#wheel[@]}" -eq 1
+          venv="$(mktemp -d)"
+          smoke="$(mktemp -d)"
+          trap 'rm -rf "$venv" "$smoke"' EXIT
+
+          unset PYTHONPATH PYTHONHOME
+          python -m venv "$venv"
+          "$venv/bin/python" -m pip install --no-index "${wheel[0]}"
+          export PATH="$venv/bin:$PATH"
+          cd "$smoke"
+          test "$(which qcert)" = "$venv/bin/qcert"
+
+          qcert --help
+          qcert demo rus --budget 3 --cost-per-attempt 1
+          cat > bell.qasm <<'QASM'
+          OPENQASM 3.0;
+          include "stdgates.inc";
+          qubit[2] q;
+          h q[0];
+          cx q[0], q[1];
+          QASM
+          qcert transpile bell.qasm -o Bell.lean --namespace Bell
+          test -s Bell.lean
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qcert-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish-pypi:
+    if: github.event_name == 'release'
+    needs: [build-and-smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qcert-distributions
+          path: dist/
+      # Register this binding on PyPI (as a pending publisher for the first release).
+      # project: qcert
+      # repository: gouthamaenugu11/qcert
+      # workflow: publish-pypi.yml
+      # environment: pypi
+      - name: Check the release matches the Trusted Publisher binding
+        shell: bash
+        run: |
+          test "$GITHUB_REPOSITORY" = "gouthamaenugu11/qcert"
+          test "${GITHUB_WORKFLOW_REF%@*}" = "$GITHUB_REPOSITORY/.github/workflows/publish-pypi.yml"
+          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          version="${GITHUB_REF#refs/tags/v}"
+          test -f "dist/qcert-$version.tar.gz"
+          test -f "dist/qcert-$version-py3-none-any.whl"
+      - uses: pypa/gh-action-pypi-publish@release/v1

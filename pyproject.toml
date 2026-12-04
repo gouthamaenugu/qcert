@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.24.0"]
+requires = ["hatchling>=1.27.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,7 +7,8 @@ name = "qcert"
 version = "0.1.0"
 description = "Bidirectional OpenQASM 3 / Qiskit / Cirq <-> Google DeepMind Lean 4 (formal-quantum-computation) compiler, tail-risk analyzer, and kernel certificate verifier."
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [
   { name = "Goutham Reddy Aenugu" }
@@ -25,7 +26,6 @@ keywords = [
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",
-  "License :: OSI Approved :: Apache Software License",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Topic :: Scientific/Engineering :: Physics",
@@ -41,8 +41,16 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 [project.scripts]
 qcert = "qcert.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/gouthamaenugu11/qcert"
+Repository = "https://github.com/gouthamaenugu11/qcert"
+Issues = "https://github.com/gouthamaenugu11/qcert/issues"
+
 [tool.hatch.build.targets.wheel]
 packages = ["qcert"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.git"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
