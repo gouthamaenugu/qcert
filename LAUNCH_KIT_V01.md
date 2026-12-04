@@ -25,7 +25,7 @@ pre-registered and held-out results remain unreported.
 
 I'd like to hear where the supported circuit syntax gets in your way.
 
-https://github.com/gouthamaenugu11/qcert
+https://github.com/gouthamaenugu/qcert
 
 ## r/QuantumComputing
 
@@ -52,7 +52,7 @@ The verifier checks an immutable source snapshot. Use
 If you try a small circuit, I'd be interested in which gates or control
 constructs you need next.
 
-https://github.com/gouthamaenugu11/qcert
+https://github.com/gouthamaenugu/qcert
 
 ## Lean Zulip (`#announce` or `#quantum`)
 
@@ -76,4 +76,4 @@ pre-registered and held-out results remain unreported.
 
 Feedback on the declaration audit and replay receipt would be welcome.
 
-https://github.com/gouthamaenugu11/qcert
+https://github.com/gouthamaenugu/qcert

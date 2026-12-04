@@ -71,7 +71,7 @@ hash in the JSON receipt. A successful receipt identifies its trust tier:
 For sandboxed replay through Docker, pull the image before the first run:
 
 ```bash
-docker pull ghcr.io/gouthamaenugu11/qcert-bwrap-lean435:v4.35.0
+docker pull ghcr.io/gouthamaenugu/qcert-bwrap-lean435:v4.35.0
 ```
 
 You can also build the image from the root of a qcert source checkout:

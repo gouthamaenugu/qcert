@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 PERMITTED_AXIOMS = frozenset({"propext", "Quot.sound", "Classical.choice"})
 LEAN_TOOLCHAIN = "leanprover/lean4:v4.35.0"
-DEFAULT_GHCR_OWNER = "gouthamaenugu11"
+DEFAULT_GHCR_OWNER = "gouthamaenugu"
 LOCAL_DOCKER_IMAGE = "qcert-bwrap-lean435:v4.35.0"
 GHCR_DOCKER_IMAGE = f"ghcr.io/{DEFAULT_GHCR_OWNER}/qcert-bwrap-lean435:v4.35.0"
 LOCAL_TRUST = "LOCAL_ELABORATION_AUDIT"

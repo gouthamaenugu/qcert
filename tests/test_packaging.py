@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.1.0"
-REPOSITORY = "https://github.com/gouthamaenugu11/qcert"
+REPOSITORY = "https://github.com/gouthamaenugu/qcert"
 EXTRAS = {
     "qiskit": ["qiskit>=1.2"],
     "cirq": ["cirq-core>=1.4"],

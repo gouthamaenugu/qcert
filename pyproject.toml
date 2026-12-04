@@ -42,9 +42,9 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 qcert = "qcert.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/gouthamaenugu11/qcert"
-Repository = "https://github.com/gouthamaenugu11/qcert"
-Issues = "https://github.com/gouthamaenugu11/qcert/issues"
+Homepage = "https://github.com/gouthamaenugu/qcert"
+Repository = "https://github.com/gouthamaenugu/qcert"
+Issues = "https://github.com/gouthamaenugu/qcert/issues"
 
 [tool.hatch.build.targets.wheel]
 packages = ["qcert"]

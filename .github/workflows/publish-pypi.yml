@@ -76,13 +76,13 @@ jobs:
           path: dist/
       # Register this binding on PyPI (as a pending publisher for the first release).
       # project: qcert
-      # repository: gouthamaenugu11/qcert
+      # repository: gouthamaenugu/qcert
       # workflow: publish-pypi.yml
       # environment: pypi
       - name: Check the release matches the Trusted Publisher binding
         shell: bash
         run: |
-          test "$GITHUB_REPOSITORY" = "gouthamaenugu11/qcert"
+          test "$GITHUB_REPOSITORY" = "gouthamaenugu/qcert"
           test "${GITHUB_WORKFLOW_REF%@*}" = "$GITHUB_REPOSITORY/.github/workflows/publish-pypi.yml"
           [[ "$GITHUB_REF" == refs/tags/v* ]]
           version="${GITHUB_REF#refs/tags/v}"
