@@ -5,6 +5,8 @@ Commands:
 - `qcert extract <input.lean> [--json]`
 - `qcert verify <file.lean> --repo <path/to/formal-quantum-computation> [--cert out.json]`
 - `qcert demo [rus|equal-mean|correlated]`
+- `qcert decide --input candidates.json --budget B --alpha A [--sweep]`
+- `qcert compare --family [brs|msd] --budget B --alpha A`
 """
 
 from __future__ import annotations
@@ -14,12 +16,22 @@ import json
 import platform
 import subprocess
 import sys
+from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
+from qcert.analysis.decision import (
+    MASS_FIELDS,
+    UNKNOWN_INTERVAL,
+    CandidateEvaluation,
+    select_candidate,
+)
 from qcert.analysis.tail_sim import (
     benchmark_correlated_bit,
     benchmark_equal_mean_circuits,
+    bocharov_fallback_distribution,
+    certified_discrete_chernoff,
+    certified_geometric_chernoff,
     geometric_rus_tail_report,
 )
 from qcert.backends.lean4 import emit_lean4
@@ -30,6 +42,12 @@ from qcert.extractors.lean4_parser import (
 )
 from qcert.frontends.openqasm import emit_openqasm3, parse_openqasm
 from qcert.verifier.runner import VerificationCertificate, resolve_docker_image, verify_lean_file
+
+_SWEEP_BUDGETS = (0, 1, 2, 4, 8, 10, 16, 32, 64, 128)
+_SWEEP_ALPHAS = tuple(Fraction(n, 100) for n in (1, 5, 10, 30))
+_BRS_DETERMINISTIC_COST = 10
+_MSD_SUCCESS = Fraction(13, 16)
+_MSD_CONTROL_COSTS = ((0, 0), (1, 1), (2, 2), (4, 4))
 
 
 def _cmd_transpile(args: argparse.Namespace) -> int:
@@ -164,6 +182,145 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_fraction(value: object) -> Fraction:
+    if not isinstance(value, (str, Fraction)) and type(value) is not int:
+        raise ValueError("expected an integer, decimal or rational string")
+    try:
+        return Fraction(value)
+    except ZeroDivisionError as exc:
+        raise ValueError(f"invalid rational {value!r}") from exc
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON object key")
+    return result
+
+
+def _read_distribution(value: object) -> dict[int, Fraction]:
+    if not isinstance(value, dict):
+        raise TypeError("distribution must map integer costs to masses")
+    dist = {int(cost): _read_fraction(mass) for cost, mass in value.items()}
+    if len(dist) != len(value):
+        raise ValueError("distribution contains duplicate integer costs")
+    return dist
+
+
+def _read_candidate(
+    record: dict[str, object], budget: int, default_certificate_budget: int,
+) -> CandidateEvaluation:
+    fields = dict(record)
+    if "distribution" in fields:
+        dist = _read_distribution(fields.pop("distribution"))
+        if "abort_distribution" in fields:
+            fields["abort_dist"] = _read_distribution(fields.pop("abort_distribution"))
+        for name in ("input_trace", "nonterm_mass", "omitted_moment_upper"):
+            if name in fields and fields[name] is not None:
+                fields[name] = _read_fraction(fields[name])
+        return CandidateEvaluation.from_distributions(terminating_dist=dist, budget=budget, **fields)
+
+    certificate_budget = fields.pop("budget", default_certificate_budget)
+    if type(certificate_budget) is not int or certificate_budget < 0:
+        raise ValueError("certificate budget must be a nonnegative integer")
+    for name in ("expected_cost", "tail_prob"):
+        bounds = fields.get(name)
+        if bounds is None:
+            fields[name] = UNKNOWN_INTERVAL
+        elif isinstance(bounds, list):
+            lo, hi = bounds
+            fields[name] = (_read_fraction(lo), None if hi is None else _read_fraction(hi))
+        else:
+            fields[name] = _read_fraction(bounds)
+    for name in MASS_FIELDS:
+        if name in fields:
+            fields[name] = _read_fraction(fields[name])
+    if certificate_budget != budget:
+        fields["tail_prob"] = UNKNOWN_INTERVAL
+    return CandidateEvaluation(**fields)
+
+
+def _cmd_decide(args: argparse.Namespace) -> int:
+    try:
+        alpha = _read_fraction(args.alpha)
+        with Path(args.input).open(encoding="utf-8") as source:
+            data = json.load(
+                source, parse_float=_read_fraction, parse_constant=_read_fraction,
+                object_pairs_hook=_unique_object,
+            )
+        records = data["candidates"] if isinstance(data, dict) else data
+        if not isinstance(records, list) or any(not isinstance(r, dict) for r in records):
+            raise ValueError("input must contain an array of candidate objects")
+
+        def evaluate(budget: int, alphas: tuple[Fraction, ...]) -> list[dict[str, object]]:
+            candidates = [_read_candidate(record, budget, args.budget) for record in records]
+            return [select_candidate(candidates, budget=budget, alpha=a) for a in alphas]
+
+        report, = evaluate(args.budget, (alpha,))
+        if args.sweep:
+            report["sweep"] = [
+                result for budget in _SWEEP_BUDGETS for result in evaluate(budget, _SWEEP_ALPHAS)
+            ]
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"Could not evaluate candidates: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def _brs_candidates(budget: int) -> list[CandidateEvaluation]:
+    laws = {"detSynth": {_BRS_DETERMINISTIC_COST: Fraction(1)}}
+    laws.update({f"brs_K{k}": bocharov_fallback_distribution(k) for k in range(5)})
+    return [
+        CandidateEvaluation.from_distributions(
+            candidate_id, dist, budget,
+            cert_metadata=asdict(certified_discrete_chernoff(dist, budget)),
+        )
+        for candidate_id, dist in laws.items()
+    ]
+
+
+def _msd_candidate(branch_cost: int, loop_guard_cost: int, budget: int) -> CandidateEvaluation:
+    # This stage uses qWhile without qIf. Each entered iteration charges its guard once.
+    cost = 4 + loop_guard_cost
+    p = _MSD_SUCCESS
+    witness = certified_geometric_chernoff(p, cost, budget)
+    return CandidateEvaluation(
+        "msd_stage", Fraction(cost) / p, (1 - p) ** (budget // cost),
+        Fraction(1), Fraction(1),
+        cert_metadata={
+            **asdict(witness),
+            "branch_cost": branch_cost,
+            "loop_guard_cost": loop_guard_cost,
+        },
+    )
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    try:
+        alpha = _read_fraction(args.alpha)
+        if args.family == "brs":
+            report = select_candidate(_brs_candidates(args.budget), budget=args.budget, alpha=alpha)
+        else:
+            report = {
+                "control_cost_sweep": [
+                    {
+                        "branch_cost": bc,
+                        "loop_guard_cost": lg,
+                        **select_candidate(
+                            [_msd_candidate(bc, lg, args.budget)], budget=args.budget, alpha=alpha,
+                        ),
+                    }
+                    for bc, lg in _MSD_CONTROL_COSTS
+                ],
+            }
+    except ValueError as exc:
+        print(f"Could not compare candidates: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({"family": args.family, **report}, indent=2, sort_keys=True, default=str))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="qcert",
@@ -203,6 +360,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm.add_argument("--budget", type=int, default=10, help="Gate or attempt budget B")
     p_dm.add_argument("--cost-per-attempt", type=int, default=2, help="Cost per RUS attempt")
     p_dm.set_defaults(func=_cmd_demo)
+
+    p_dc = sub.add_parser(
+        "decide", help="Apply the preregistered decision rule to candidate JSON.",
+        description="Read a candidate array or an object with a candidates array. Supply "
+        "expected_cost, tail_prob and a mass ledger, or supply a distribution of terminating "
+        "cost atoms with optional abort_distribution and input_trace.",
+    )
+    p_dc.add_argument("--input", required=True, help="Candidate JSON file")
+    p_dc.add_argument(
+        "--sweep", action="store_true",
+        help="Include the preregistered B/alpha grid. A supplied tail certificate applies "
+        "only at its budget, defaulting to --budget.",
+    )
+    p_dc.set_defaults(func=_cmd_decide)
+
+    p_cp = sub.add_parser("compare", help="Evaluate the BRS or MSD reference cost models.")
+    p_cp.add_argument("--family", choices=("brs", "msd"), required=True)
+    p_cp.set_defaults(func=_cmd_compare)
+
+    for command in (p_dc, p_cp):
+        command.add_argument("--budget", type=int, required=True, help="Nonnegative cost budget")
+        command.add_argument("--alpha", required=True, help="Risk tolerance, e.g. 0.05 or 1/20")
 
     return p
 
