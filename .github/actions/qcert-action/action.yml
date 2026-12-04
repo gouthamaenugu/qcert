@@ -1,0 +1,166 @@
+name: qcert verification
+description: Verify a Lean file and publish reports using the runner's Python 3.11 or later.
+inputs:
+  lean-file:
+    description: Lean source file to verify.
+    required: true
+  repo-path:
+    description: Path to an existing, built formal-quantum-computation checkout.
+  repo-ref:
+    description: Upstream ref to build, or exact expected HEAD SHA for a supplied checkout.
+    default: a88de8ff65d78af564b2373088ca369dc95f6547
+  mode:
+    description: Verifier mode (local or sandbox). Defaults to the verifier's platform selection.
+  require-sandbox:
+    description: Require sandboxed kernel replay (true or false).
+    default: "true"
+  docker-image:
+    description: Optional locally available Linux sandbox image.
+  targets:
+    description: Newline- or comma-separated declarations that must be audited.
+  cert-out:
+    description: JSON certificate path.
+    default: qcert-certificate.json
+  badge-out:
+    description: SVG badge path.
+    default: qcert-badge.svg
+  badge-url:
+    description: Optional HTTP(S) link for the badge.
+  summary-out:
+    description: Markdown summary path.
+    default: qcert-summary.md
+outputs:
+  status:
+    description: Receipt status, or ERROR when the receipt cannot be used.
+    value: ${{ steps.verify.outputs.status }}
+  reason-code:
+    description: Reason code from the verifier or reporter.
+    value: ${{ steps.verify.outputs.reason-code }}
+  exit-code:
+    description: Verification exit code.
+    value: ${{ steps.verify.outputs.exit-code }}
+  trust-level:
+    description: Trust level recorded by the verifier.
+    value: ${{ steps.verify.outputs.trust-level }}
+  authoritative:
+    description: Whether the receipt establishes authoritative sandboxed kernel replay.
+    value: ${{ steps.verify.outputs.authoritative }}
+  input-sha256:
+    description: SHA-256 of the Lean source snapshot, when available.
+    value: ${{ steps.verify.outputs.input-sha256 }}
+  export-sha256:
+    description: SHA-256 of the kernel replay export, when available.
+    value: ${{ steps.verify.outputs.export-sha256 }}
+  cert-path:
+    description: Requested certificate path.
+    value: ${{ steps.verify.outputs.cert-path }}
+  badge-path:
+    description: SVG badge path.
+    value: ${{ steps.verify.outputs.badge-path }}
+  summary-path:
+    description: Markdown summary path.
+    value: ${{ steps.verify.outputs.summary-path }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      name: Verify Lean and render reports
+      shell: bash
+      env:
+        QCERT_ACTION_PATH: ${{ github.action_path }}
+        LEAN_FILE: ${{ inputs.lean-file }}
+        REPO_PATH: ${{ inputs.repo-path }}
+        REPO_REF: ${{ inputs.repo-ref }}
+        MODE: ${{ inputs.mode }}
+        REQUIRE_SANDBOX: ${{ inputs.require-sandbox }}
+        DOCKER_IMAGE: ${{ inputs.docker-image }}
+        TARGETS: ${{ inputs.targets }}
+        CERT_OUT: ${{ inputs.cert-out }}
+        BADGE_OUT: ${{ inputs.badge-out }}
+        BADGE_URL: ${{ inputs.badge-url }}
+        SUMMARY_OUT: ${{ inputs.summary-out }}
+      run: |
+        # Load qcert from this action's checkout using the runner's Python 3.11+.
+        export PYTHONPATH="$QCERT_ACTION_PATH/../../.."
+        export PATH="$HOME/.elan/bin:$PATH"
+
+        qcert() { python -B -P -m qcert.cli "$@"; }
+
+        clear_certificate() {
+          # Apply the verifier's output restrictions before unlinking a stale file.
+          python -B -P - "$CERT_OUT" "$LEAN_FILE" "$REPO_PATH" <<'PY'
+        import sys
+        from pathlib import Path
+
+        cert, source = map(Path, sys.argv[1:3])
+        repo = sys.argv[3]
+        destination = cert.resolve()
+        if destination == source.resolve() or (repo and destination.is_relative_to(Path(repo).resolve())):
+            raise SystemExit("The certificate destination overlaps the Lean input or reference checkout")
+        cert.unlink(missing_ok=True)
+        PY
+        }
+
+        prepare_reference() {
+          if [[ -n "$REPO_PATH" ]]; then
+            local head
+            head=$(git -C "$REPO_PATH" rev-parse --verify HEAD) || return 2
+            if [[ -n "$REPO_REF" && "$head" != "$REPO_REF" ]]; then
+              printf 'Reference HEAD mismatch: expected %s, got %s\n' "$REPO_REF" "$head" >&2
+              return 2
+            fi
+            return 0
+          fi
+
+          REPO_PATH="$scratch/reference"
+          git init --quiet "$REPO_PATH" &&
+            git -C "$REPO_PATH" fetch --quiet --depth 1 -- \
+              https://github.com/google-deepmind/formal-quantum-computation.git "$REPO_REF" &&
+            git -C "$REPO_PATH" checkout --quiet --detach FETCH_HEAD || return 2
+          if ! command -v lake >/dev/null; then
+            curl -fsSLo "$scratch/elan-init.sh" \
+              https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh &&
+              sh "$scratch/elan-init.sh" -y --no-modify-path --default-toolchain none || return 2
+          fi
+          (cd "$REPO_PATH" && lake exe cache get && lake build QuantumComputation) || return 2
+        }
+
+        run_verifier() {
+          local target
+          local -a args=(--repo="$REPO_PATH" --cert="$CERT_OUT")
+          if [[ -n "$MODE" ]]; then args+=(--mode="$MODE"); fi
+          if [[ -n "$DOCKER_IMAGE" ]]; then args+=(--docker-image="$DOCKER_IMAGE"); fi
+          case "$REQUIRE_SANDBOX" in
+            true) args+=(--require-sandbox) ;;
+            false) ;;
+            *) printf 'require-sandbox must be true or false\n' >&2; return 2 ;;
+          esac
+          while IFS= read -r target; do
+            target="${target#"${target%%[![:space:]]*}"}"
+            target="${target%"${target##*[![:space:]]}"}"
+            if [[ -n "$target" ]]; then args+=(--target="$target"); fi
+          done <<< "${TARGETS//,/$'\n'}"
+          qcert verify "${args[@]}" -- "$LEAN_FILE"
+        }
+
+        EXIT_CODE=2
+        receipt="$CERT_OUT"
+        if ! clear_certificate; then
+          printf 'Could not clear the certificate destination: %s\n' "$CERT_OUT" >&2
+          # An uncleared destination must never be read as the receipt for this run.
+          receipt=""
+        fi
+        scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/qcert-action.XXXXXXXX")
+        trap 'rm -rf -- "$scratch"' EXIT
+        if [[ -z "$receipt" ]]; then
+          receipt="$scratch/missing-receipt.json"
+        elif mkdir -p -- "$(dirname -- "$CERT_OUT")" && prepare_reference; then
+          EXIT_CODE=0
+          run_verifier || EXIT_CODE=$?
+        fi
+
+        python -B -P -m qcert.reporting --cert "$receipt" --exit-code "$EXIT_CODE" \
+          --badge-out "$BADGE_OUT" --badge-url="$BADGE_URL" --summary-out "$SUMMARY_OUT" \
+          --github-step-summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT" ||
+          printf '::error::Could not write qcert verification reports\n' >&2
+        exit "$EXIT_CODE"

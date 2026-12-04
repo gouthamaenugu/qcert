@@ -1,0 +1,117 @@
+name: qcert composite action test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action-test:
+    runs-on: ubuntu-24.04
+    env:
+      QCERT_SANDBOX_IMAGE: qcert-bwrap-lean435:v4.35.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check out the pinned Lean reference
+        uses: actions/checkout@v4
+        with:
+          repository: google-deepmind/formal-quantum-computation
+          ref: a88de8ff65d78af564b2373088ca369dc95f6547
+          path: formal-quantum-computation
+          persist-credentials: false
+      - name: Build the Lean reference
+        working-directory: formal-quantum-computation
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/elan-init.sh" \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+          sh "$RUNNER_TEMP/elan-init.sh" -y --no-modify-path --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          elan toolchain install "$(cat lean-toolchain)"
+          lake exe cache get
+          lake build QuantumComputation
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Build the sandbox image
+        run: docker build -f docker/Dockerfile.bwrap-lean435 -t "$QCERT_SANDBOX_IMAGE" docker
+
+      - name: Verify a valid Lean file
+        id: verified
+        uses: ./.github/actions/qcert-action
+        with:
+          lean-file: tests/fixtures/valid_no_print.lean
+          repo-path: formal-quantum-computation
+          docker-image: ${{ env.QCERT_SANDBOX_IMAGE }}
+          targets: arithmetic
+          badge-url: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          cert-out: reports/verified.json
+          badge-out: reports/verified.svg
+          summary-out: reports/verified.md
+
+      - name: Reject an unsound Lean file
+        id: rejected
+        continue-on-error: true
+        uses: ./.github/actions/qcert-action
+        with:
+          lean-file: tests/fixtures/unsound_sorry.lean
+          repo-path: formal-quantum-computation
+          mode: local
+          require-sandbox: "false"
+          cert-out: reports/rejected.json
+          badge-out: reports/rejected.svg
+          summary-out: reports/rejected.md
+
+      - name: Reject a reference SHA mismatch
+        id: mismatch
+        continue-on-error: true
+        uses: ./.github/actions/qcert-action
+        with:
+          lean-file: tests/fixtures/valid_no_print.lean
+          repo-path: formal-quantum-computation
+          repo-ref: "0000000000000000000000000000000000000000"
+          cert-out: reports/mismatch.json
+          badge-out: reports/mismatch.svg
+          summary-out: reports/mismatch.md
+
+      - name: Seed the missing-file case with a previous green receipt
+        run: cp reports/verified.json reports/missing.json
+      - name: Report a missing Lean file
+        id: missing
+        continue-on-error: true
+        uses: ./.github/actions/qcert-action
+        with:
+          lean-file: tests/fixtures/missing.lean
+          repo-path: formal-quantum-computation
+          cert-out: reports/missing.json
+          badge-out: reports/missing.svg
+          summary-out: reports/missing.md
+
+      - name: Check action outcomes and artifacts
+        env:
+          VERIFIED: ${{ steps.verified.outputs.exit-code }}
+          VERIFIED_AUTHORITATIVE: ${{ steps.verified.outputs.authoritative }}
+          REJECTED: ${{ steps.rejected.outcome }}:${{ steps.rejected.outputs.exit-code }}
+          MISMATCH: ${{ steps.mismatch.outcome }}:${{ steps.mismatch.outputs.exit-code }}
+          MISSING: ${{ steps.missing.outcome }}:${{ steps.missing.outputs.exit-code }}
+          MISSING_STATUS: ${{ steps.missing.outputs.status }}
+          MISSING_AUTHORITATIVE: ${{ steps.missing.outputs.authoritative }}
+        run: |
+          test "$VERIFIED" = 0
+          test "$VERIFIED_AUTHORITATIVE" = true
+          test "$REJECTED" = failure:1
+          test "$MISMATCH" = failure:2
+          test "$MISSING" = failure:2
+          test "$MISSING_STATUS" = INVALID_INPUT
+          test "$MISSING_AUTHORITATIVE" = false
+          grep -Fq '#2da44e' reports/verified.svg
+          grep -Fq '#cf222e' reports/rejected.svg
+          grep -Fq '#6e7781' reports/mismatch.svg
+          grep -Fq '#6e7781' reports/missing.svg
+          test ! -e reports/mismatch.json
+          python -c 'import json; from pathlib import Path; result = json.loads(Path("reports/missing.json").read_bytes()); assert result["exit_code"] == 2 and result["authoritative"] is False'
