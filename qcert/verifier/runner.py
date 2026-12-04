@@ -22,6 +22,9 @@ from typing import BinaryIO
 
 PERMITTED_AXIOMS = frozenset({"propext", "Quot.sound", "Classical.choice"})
 LEAN_TOOLCHAIN = "leanprover/lean4:v4.35.0"
+DEFAULT_GHCR_OWNER = "gouthamaenugu11"
+LOCAL_DOCKER_IMAGE = "qcert-bwrap-lean435:v4.35.0"
+GHCR_DOCKER_IMAGE = f"ghcr.io/{DEFAULT_GHCR_OWNER}/qcert-bwrap-lean435:v4.35.0"
 LOCAL_TRUST = "LOCAL_ELABORATION_AUDIT"
 SANDBOX_TRUST = "SANDBOXED_KERNEL_REPLAY"
 
@@ -239,6 +242,35 @@ def _run(
             process.wait()
             raise
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def resolve_docker_image(
+    explicit_image: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout_seconds: float = 10.0,
+) -> str:
+    """Select a configured or locally cached image without pulling from a registry."""
+    environment = os.environ if env is None else env
+    configured = (
+        explicit_image
+        or environment.get("QCERT_DOCKER_IMAGE")
+        or environment.get("QCERT_SANDBOX_IMAGE")
+    )
+    if configured:
+        return configured
+
+    owner = environment.get("QCERT_GHCR_OWNER")
+    ghcr_image = f"ghcr.io/{owner}/{LOCAL_DOCKER_IMAGE}" if owner else GHCR_DOCKER_IMAGE
+    for image in (LOCAL_DOCKER_IMAGE, ghcr_image):
+        command = ["docker", "image", "inspect", "--format", "{{.Id}}", image]
+        try:
+            result = _run(command, time.monotonic() + timeout_seconds)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return image
+    return LOCAL_DOCKER_IMAGE
 
 
 def _lean_env() -> dict[str, str]:

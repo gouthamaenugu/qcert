@@ -29,7 +29,7 @@ from qcert.extractors.lean4_parser import (
     inspect_deepmind_discoveries,
 )
 from qcert.frontends.openqasm import emit_openqasm3, parse_openqasm
-from qcert.verifier.runner import verify_lean_file
+from qcert.verifier.runner import VerificationCertificate, resolve_docker_image, verify_lean_file
 
 
 def _cmd_transpile(args: argparse.Namespace) -> int:
@@ -100,12 +100,26 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    mode = args.mode or ("sandbox" if platform.system() == "Linux" else "local")
-    cert = verify_lean_file(
-        Path(args.lean_file), Path(args.repo), mode=mode, require_sandbox=args.require_sandbox,
-        docker_image=args.docker_image, expected_targets=args.target,
-        allow_empty_targets=args.allow_empty_targets,
-    )
+    use_docker = args.docker or args.docker_image is not None
+    if args.mode == "local" and use_docker:
+        cert = VerificationCertificate(
+            lean_file=str(Path(args.lean_file).absolute()),
+            expected_targets=list(dict.fromkeys(args.target)),
+            status="INVALID_INPUT",
+            reason_code="INVALID_INPUT",
+            exit_code=2,
+            stderr="--mode local cannot be combined with --docker or --docker-image",
+        )
+    else:
+        docker_image = resolve_docker_image(args.docker_image) if use_docker else None
+        mode = "sandbox" if use_docker else args.mode
+        mode = mode or ("sandbox" if platform.system() == "Linux" else "local")
+        cert = verify_lean_file(
+            Path(args.lean_file), Path(args.repo), mode=mode,
+            require_sandbox=use_docker or args.require_sandbox,
+            docker_image=docker_image, expected_targets=args.target,
+            allow_empty_targets=args.allow_empty_targets,
+        )
     data = json.dumps(cert.to_dict(), indent=2)
     if args.cert:
         try:
@@ -176,6 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_vf.add_argument("--mode", choices=("local", "sandbox"),
                       help="Defaults to sandbox on Linux and local elsewhere")
     p_vf.add_argument("--require-sandbox", action="store_true", help="Require sandboxed kernel replay")
+    p_vf.add_argument("--docker", action="store_true",
+                      help="Run sandboxed Linux bwrap kernel replay via Docker image")
     p_vf.add_argument("--docker-image", help="Use this Linux bubblewrap image for kernel replay")
     p_vf.add_argument("--target", action="append", default=[], help="Require a local declaration")
     p_vf.add_argument("--allow-empty-targets", action="store_true", help="Allow zero audited targets")
