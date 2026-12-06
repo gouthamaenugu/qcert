@@ -38,6 +38,22 @@ over-budget probability of 27/512 at budget 3. Extraction is static and
 limited to the supported circuit syntax. Its JSON includes the emitted
 OpenQASM 3 and resource counts.
 
+## Tail-risk comparison and preregistered decision rule
+
+`qcert compare` evaluates the Bocharov--Roetteler--Svore (`brs`) and
+magic-state distillation (`msd`) reference cost models using exact rational
+arithmetic, and `qcert decide` applies the preregistered tail-constrained
+decision rule (minimizing expected cost subject to certified
+$\Pr(C > B) \le \alpha$, with certified-infeasible fallback and explicit
+mass-ledger accounting) to a candidate JSON file:
+
+```bash
+qcert compare --family brs --budget 10 --alpha 0.05
+qcert compare --family msd --budget 16 --alpha 0.10
+qcert decide --input candidates.json --budget 10 --alpha 0.05
+qcert decide --input candidates.json --budget 10 --alpha 0.05 --sweep
+```
+
 ## Inspect discoveries and verify with Lean
 
 Use a checkout of DeepMind's library containing the pinned revision below.

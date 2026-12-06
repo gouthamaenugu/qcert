@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qcert"
-version = "0.1.0"
+version = "0.2.0"
 description = "Bidirectional OpenQASM 3 / Qiskit / Cirq <-> Google DeepMind Lean 4 (formal-quantum-computation) compiler, tail-risk analyzer, and kernel certificate verifier."
 readme = "README.md"
 license = "Apache-2.0"
