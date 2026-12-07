@@ -1,6 +1,7 @@
 """Exact arithmetic and selection tests using synthetic cost laws."""
 
 import json
+from dataclasses import asdict
 from fractions import Fraction as F
 from pathlib import Path
 
@@ -415,3 +416,53 @@ def test_finite_chernoff_no_underflow_no_overflow_and_rejects_misapplied_attempt
 
     assert cli.main(["demo", "correlated", "--budget", "1", "--cost-per-attempt", "0"]) == 2
     assert "rus" in capsys.readouterr().err
+
+
+def test_serialized_api_certificate_round_trips_through_cli_safely(tmp_path: Path, capsys):
+    ev = CandidateEvaluation.from_distributions("x", {12: 1}, 12)
+    serialized = tmp_path / "api_cert.json"
+    serialized.write_text(json.dumps({"candidates": [asdict(ev)]}, default=str), encoding="utf-8")
+
+    # Mismatched CLI budget=10 must NOT reuse the budget-12 tail [0, 0]
+    assert cli.main(["decide", "--input", str(serialized), "--budget", "10", "--alpha", "1/20"]) == 0
+    mismatched = json.loads(capsys.readouterr().out)
+    assert mismatched["decision_status"] == "UNRESOLVED"
+    assert mismatched["feasibility_established"] is False
+    assert mismatched["selected_candidate"] is None
+    assert mismatched["candidates"][0]["certificate_budget"] == 12
+    assert mismatched["candidates"][0]["tail_prob"] == ["0", None]
+
+    # Positive control: matching CLI budget=12 selects x
+    assert cli.main(["decide", "--input", str(serialized), "--budget", "12", "--alpha", "1/20"]) == 0
+    matched = json.loads(capsys.readouterr().out)
+    assert matched["decision_status"] == "SELECTED"
+    assert matched["feasibility_established"] is True
+    assert matched["selected_candidate"] == "x"
+    assert matched["candidates"][0]["certificate_budget"] == 12
+    assert matched["candidates"][0]["tail_prob"] == ["0", "0"]
+
+    # Conflicting budget alias and certificate_budget must fail closed (exit 2)
+    conflict = tmp_path / "conflict_cert_budget.json"
+    bad = asdict(ev)
+    bad["budget"] = 10
+    conflict.write_text(json.dumps({"candidates": [bad]}, default=str), encoding="utf-8")
+    assert cli.main(["decide", "--input", str(conflict), "--budget", "10", "--alpha", "1/20"]) == 2
+    assert "conflicting" in capsys.readouterr().err
+
+    # Conflicting enclosing top-level budget and certificate_budget must fail closed (exit 2)
+    top_conflict = tmp_path / "top_conflict.json"
+    top_conflict.write_text(
+        json.dumps({"budget": 10, "candidates": [asdict(ev)]}, default=str),
+        encoding="utf-8",
+    )
+    assert cli.main(["decide", "--input", str(top_conflict), "--budget", "10", "--alpha", "1/20"]) == 2
+    assert "conflicting" in capsys.readouterr().err
+
+    # Distribution candidate with certificate_budget must fail closed (exit 2)
+    dist_bad = tmp_path / "dist_cert_budget.json"
+    dist_bad.write_text(
+        json.dumps({"candidates": [{"candidate_id": "d", "distribution": {"1": "1"}, "certificate_budget": 1}]}),
+        encoding="utf-8",
+    )
+    assert cli.main(["decide", "--input", str(dist_bad), "--budget", "1", "--alpha", "1/20"]) == 2
+    assert "certificate_budget" in capsys.readouterr().err

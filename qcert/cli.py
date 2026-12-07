@@ -222,8 +222,10 @@ def _read_candidate(
 ) -> CandidateEvaluation:
     fields = dict(record)
     if "distribution" in fields:
-        if "budget" in fields:
-            raise ValueError("distribution candidates do not accept a fixed certificate budget field")
+        if "budget" in fields or "certificate_budget" in fields:
+            raise ValueError(
+                "distribution candidates do not accept a fixed budget or certificate_budget field"
+            )
         dist = _read_distribution(fields.pop("distribution"))
         if "abort_distribution" in fields:
             fields["abort_dist"] = _read_distribution(fields.pop("abort_distribution"))
@@ -234,14 +236,31 @@ def _read_candidate(
 
     has_candidate_budget = "budget" in fields
     candidate_budget = fields.pop("budget", None)
-    if has_candidate_budget:
-        if type(candidate_budget) is not int or candidate_budget < 0:
-            raise ValueError("certificate budget must be a nonnegative integer")
-        if enclosing_budget is not None and candidate_budget != enclosing_budget:
+    if has_candidate_budget and (type(candidate_budget) is not int or candidate_budget < 0):
+        raise ValueError("certificate budget must be a nonnegative integer")
+
+    explicit_cert_budget = fields.pop("certificate_budget", None)
+    if explicit_cert_budget is not None and (
+        type(explicit_cert_budget) is not int or explicit_cert_budget < 0
+    ):
+        raise ValueError("certificate_budget must be a nonnegative integer or null")
+
+    if (
+        candidate_budget is not None
+        and explicit_cert_budget is not None
+        and candidate_budget != explicit_cert_budget
+    ):
+        raise ValueError(
+            f"conflicting candidate budget ({candidate_budget}) and certificate_budget ({explicit_cert_budget})"
+        )
+
+    declared_budget = explicit_cert_budget if explicit_cert_budget is not None else candidate_budget
+    if declared_budget is not None:
+        if enclosing_budget is not None and declared_budget != enclosing_budget:
             raise ValueError(
-                f"conflicting top-level budget ({enclosing_budget}) and candidate budget ({candidate_budget})"
+                f"conflicting top-level budget ({enclosing_budget}) and candidate budget ({declared_budget})"
             )
-        certificate_budget = candidate_budget
+        certificate_budget = declared_budget
     elif enclosing_budget is not None:
         certificate_budget = enclosing_budget
     else:
@@ -252,6 +271,8 @@ def _read_candidate(
         if bounds is None:
             fields[name] = UNKNOWN_INTERVAL
         elif isinstance(bounds, list):
+            if len(bounds) != 2:
+                raise ValueError(f"{name} interval must contain exactly two bounds")
             lo, hi = bounds
             fields[name] = (_read_fraction(lo), None if hi is None else _read_fraction(hi))
         else:
