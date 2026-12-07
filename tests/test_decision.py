@@ -257,3 +257,98 @@ def test_compare_cli_msd_with_synthetic_rate_and_control_costs(monkeypatch, caps
     assert costlier["feasibility_established"] is False
     assert cheaper["candidates"][0]["expected_cost"] == ["10", "10"]
     assert costlier["candidates"][0]["expected_cost"] == ["14", "14"]
+
+
+def test_demo_rus_large_budget_never_underflows_below_exact_and_rejects_invalid(capsys):
+    assert cli.main(["demo", "rus", "--budget", "800", "--cost-per-attempt", "1"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    exact = F(report["exact_exceed_prob"])
+    bound_exact = F(report["chernoff_mgf_bound_exact"])
+    assert exact == F(3, 8) ** 800 > 0
+    assert bound_exact >= exact
+    assert float(report["chernoff_mgf_bound"]) > 0.0
+    assert F(float(report["chernoff_mgf_bound"])) >= bound_exact
+
+    assert cli.main(["demo", "rus", "--budget", "-1", "--cost-per-attempt", "1"]) == 2
+    assert "nonnegative" in capsys.readouterr().err
+    assert cli.main(["demo", "rus", "--budget", "3", "--cost-per-attempt", "0"]) == 2
+    assert "positive" in capsys.readouterr().err
+    assert cli.main(["demo", "equal-mean", "--budget", "-1"]) == 2
+    assert "nonnegative" in capsys.readouterr().err
+
+
+def test_decide_cli_honors_enclosing_budget_and_rejects_conflicts_and_unknown_keys(tmp_path: Path, capsys):
+    # Enclosing top-level budget=12 must NOT satisfy CLI --budget 10
+    enclosed = tmp_path / "enclosed.json"
+    enclosed.write_text(
+        json.dumps({
+            "budget": 12,
+            "candidates": [{
+                "candidate_id": "c12",
+                "expected_cost": "12",
+                "tail_prob": "0",
+                "input_trace": "1",
+                "terminating_mass": "1",
+            }],
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main(["decide", "--input", str(enclosed), "--budget", "10", "--alpha", "0.05"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["decision_status"] == "UNRESOLVED"
+    assert report["feasibility_established"] is False
+    assert report["candidates"][0]["tail_prob"] == ["0", None]
+
+    # Conflicting top-level and candidate budget must fail closed (exit 2)
+    conflict = tmp_path / "conflict.json"
+    conflict.write_text(
+        json.dumps({
+            "budget": 12,
+            "candidates": [{
+                "candidate_id": "c12",
+                "budget": 10,
+                "expected_cost": "12",
+                "tail_prob": "0",
+                "input_trace": "1",
+                "terminating_mass": "1",
+            }],
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main(["decide", "--input", str(conflict), "--budget", "10", "--alpha", "0.05"]) == 2
+    assert "conflicting" in capsys.readouterr().err
+
+    # Unknown top-level key must fail closed (exit 2)
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text(json.dumps({"candidates": [], "bogus": 1}), encoding="utf-8")
+    assert cli.main(["decide", "--input", str(unknown), "--budget", "10", "--alpha", "0.05"]) == 2
+    assert "unsupported top-level keys" in capsys.readouterr().err
+
+
+def test_select_candidate_rejects_unmatched_input_trace_unless_explicitly_opted_in(tmp_path: Path, capsys):
+    small_trace = CandidateEvaluation("small", F(1), F(1, 100), F(1, 100), F(1, 100))
+    unit_trace = CandidateEvaluation("unit", F(2), F(0), F(1), F(1))
+    with pytest.raises(ValueError, match="same input_trace"):
+        select_candidate([small_trace, unit_trace], budget=10, alpha=F(1, 20))
+    opted_in = select_candidate(
+        [small_trace, unit_trace], budget=10, alpha=F(1, 20), allow_unmatched_input_trace=True,
+    )
+    assert opted_in["selected_candidate"] == "small"
+
+    src = tmp_path / "unmatched.json"
+    src.write_text(
+        json.dumps({
+            "candidates": [
+                {"candidate_id": "small", "distribution": {"100": "1/100"}, "input_trace": "1/100"},
+                {"candidate_id": "unit", "distribution": {"2": "1"}, "input_trace": "1"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    assert cli.main(["decide", "--input", str(src), "--budget", "10", "--alpha", "0.05"]) == 2
+    assert "same input_trace" in capsys.readouterr().err
+    assert cli.main([
+        "decide", "--input", str(src), "--budget", "10", "--alpha", "0.05",
+        "--allow-unmatched-input-trace",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["selected_candidate"] == "small"

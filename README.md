@@ -18,7 +18,7 @@ uv pip install qcert
 
 qcert demo rus --budget 3 --cost-per-attempt 1
 qcert demo equal-mean --budget 10
-qcert demo correlated --budget 10
+qcert demo correlated --budget 1
 
 cat > bell.qasm <<'QASM'
 OPENQASM 3.0;
@@ -38,18 +38,33 @@ over-budget probability of 27/512 at budget 3. Extraction is static and
 limited to the supported circuit syntax. Its JSON includes the emitted
 OpenQASM 3 and resource counts.
 
-## Tail-risk comparison and preregistered decision rule
+## Tail-risk comparison and candidate selection
 
-`qcert compare` evaluates the Bocharov--Roetteler--Svore (`brs`) and
-magic-state distillation (`msd`) reference cost models using exact rational
-arithmetic, and `qcert decide` applies the preregistered tail-constrained
-decision rule (minimizing expected cost subject to certified
-$\Pr(C > B) \le \alpha$, with certified-infeasible fallback and explicit
-mass-ledger accounting) to a candidate JSON file:
+`qcert compare` evaluates the Bocharov--Roetteler--Svore (`brs`) six-candidate
+fallback cost model and the `13/16` magic-state distillation (`msd`) control-cost
+sweep using exact rational arithmetic. `qcert decide` selects the lowest
+expected-cost candidate whose tail exceedance satisfies $\Pr(C > B) \le \alpha$
+(falling back to the smallest certified tail upper bound when all candidates are
+certified infeasible, with explicit mass-ledger accounting and `UNRESOLVED` for
+ambiguous or overlapping bounds). All compared candidates must share matching
+`input_trace` (unless `--allow-unmatched-input-trace` is explicitly passed), and
+externally supplied `expected_cost`/`tail_prob` fields are caller assertions
+unless backed by verified Lean proof provenance:
 
 ```bash
 qcert compare --family brs --budget 10 --alpha 0.05
 qcert compare --family msd --budget 16 --alpha 0.10
+
+cat > candidates.json <<'JSON'
+{
+  "candidates": [
+    {"candidate_id": "det", "distribution": {"10": "1"}, "input_trace": "1"},
+    {"candidate_id": "prob", "distribution": {"6": "3/4", "18": "1/4"}, "input_trace": "1"}
+  ]
+}
+JSON
+
+# Selects "det" (tail 0 <= 0.05; "prob" has tail 1/4 > 0.05):
 qcert decide --input candidates.json --budget 10 --alpha 0.05
 qcert decide --input candidates.json --budget 10 --alpha 0.05 --sweep
 ```
@@ -105,10 +120,11 @@ qcert verify --docker Bell.lean --repo "$FQC_REPO" --cert bell-replay.json
 
 ## GitHub Action and badge
 
-In a workflow in the qcert checkout, put these steps in a Linux job. The
-example uses the quickstart's `Bell.lean` checked into the repository.
-The composite action verifies the file, writes a job summary, and generates
-an SVG badge from the receipt.
+In a workflow in the qcert checkout, put these steps in a Linux job. First
+generate and commit `Bell.lean` (from the quickstart `qcert transpile bell.qasm
+-o Bell.lean --namespace Bell` step) into the repository root so the workflow
+can verify it. The composite action verifies the file, writes a job summary, and
+generates an SVG badge from the receipt.
 
 ```yaml
 - uses: actions/checkout@v4

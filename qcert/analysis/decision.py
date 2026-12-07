@@ -155,8 +155,15 @@ def select_candidate(
     *,
     budget: int,
     alpha: Rational,
+    allow_unmatched_input_trace: bool = False,
 ) -> dict[str, object]:
-    """Select a certified feasible candidate or use the preregistered fallback."""
+    """Select a certified feasible candidate or apply the tail-minimizing fallback.
+
+    All candidates must share the same `input_trace` unless
+    `allow_unmatched_input_trace=True` is explicitly passed; unnormalized
+    expectations and exceedance masses are only directly comparable under
+    matched input traces, initial states, and cost models.
+    """
     _natural(budget, "budget")
     alpha = _rational(alpha, "alpha")
     if not 0 <= alpha <= 1:
@@ -165,6 +172,10 @@ def select_candidate(
     labels = {c.candidate_id: _tail_status(c, alpha) for c in ordered}
     if len(labels) != len(ordered):
         raise ValueError("candidate_id values must be unique")
+    if not allow_unmatched_input_trace and len({c.input_trace for c in ordered}) > 1:
+        raise ValueError(
+            "candidates must share the same input_trace (pass allow_unmatched_input_trace=True to override)"
+        )
 
     certified = [c for c in ordered if c.status == "certified"]
     feasible = [c for c in certified if labels[c.candidate_id] == "feasible"]

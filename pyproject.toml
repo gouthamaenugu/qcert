@@ -50,7 +50,13 @@ Issues = "https://github.com/gouthamaenugu/qcert/issues"
 packages = ["qcert"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.git"]
+exclude = [
+  "/.git",
+  "/LAUNCH_KIT_V01.md",
+  "/RELEASE_NOTES_v0.2.0.md",
+  "/tailbounds_certificate.json",
+  "/dist_*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

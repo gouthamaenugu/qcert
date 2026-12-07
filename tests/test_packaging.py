@@ -114,6 +114,9 @@ def verify_distributions(dist: Path) -> None:
     )
 
     with tarfile.open(dist / sdist_name, "r:gz") as sdist:
+        names = set(sdist.getnames())
+        for excluded in ("tailbounds_certificate.json", "LAUNCH_KIT_V01.md", "RELEASE_NOTES_v0.2.0.md"):
+            assert f"{prefix}/{excluded}" not in names, f"Unexpected excluded file in sdist: {excluded}"
         license_file = sdist.extractfile(f"{prefix}/LICENSE")
         assert license_file is not None and license_file.read() == license_bytes
 

@@ -218,10 +218,26 @@ class TailReport:
         }
 
 
+def _round_up_float(value: Fraction) -> float:
+    """Conservatively round a nonnegative Fraction upward to IEEE-754 float.
+
+    Never underflows a strictly positive rational probability or bound to 0.0.
+    """
+    if value <= 0:
+        return 0.0
+    approx = float(value)
+    if approx == 0.0:
+        return math.nextafter(0.0, math.inf)
+    if math.isfinite(approx) and Fraction(approx) < value:
+        return math.nextafter(approx, math.inf)
+    return approx
+
+
 def analyze_cost_distribution(
     name: str, dist: dict[int, Fraction], budget: int
 ) -> TailReport:
     """Compute exact P(C > B), E[C], Markov bound, and optimal Chernoff-MGF bound."""
+    _natural(budget, "budget")
     if not dist:
         raise ValueError("Cost distribution cannot be empty")
     total_mass = sum(dist.values(), Fraction(0))
@@ -230,17 +246,21 @@ def analyze_cost_distribution(
     exact_exceed = sum((p for k, p in dist.items() if k > budget), Fraction(0))
 
     # Markov bound for strict > B: Pr(C >= B + 1) <= E[C] / (B + 1)
-    markov = min(1.0, float(expected) / (budget + 1))
+    markov = min(1.0, _round_up_float(expected / Fraction(budget + 1)))
 
-    # Chernoff bound via MGF: Pr(C > B) = Pr(C >= B + 1) <= inf_{t >= 0} exp(-t * (B + 1)) * E[exp(t * C)]
-    best_bound = 1.0
-    best_t = 0.0
-    # Grid + golden-section refinement over t in [0, 5]
+    # Certified rational Chernoff-MGF bound guarantees no underflow below exact_exceed
+    cert = certified_discrete_chernoff(dist, budget)
+    cert_upper_f = min(1.0, _round_up_float(cert.upper_bound))
+    best_bound = cert_upper_f
+    best_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
+    exact_floor = _round_up_float(exact_exceed)
+
+    # Grid + golden-section float refinement over t in [0, 5], clamped >= exact_floor
     for i in range(1, 501):
         t = i * 0.01
         mgf = sum(float(p) * math.exp(t * k) for k, p in dist.items())
         bound = math.exp(-t * (budget + 1)) * mgf
-        if bound < best_bound:
+        if exact_floor <= bound < best_bound:
             best_bound = bound
             best_t = t
 
@@ -261,7 +281,7 @@ def analyze_cost_distribution(
     f_opt = math.exp(-t_opt * (budget + 1)) * sum(
         float(p) * math.exp(t_opt * k) for k, p in dist.items()
     )
-    if f_opt < best_bound:
+    if exact_floor <= f_opt < best_bound:
         best_bound = f_opt
         best_t = t_opt
 
@@ -274,7 +294,7 @@ def analyze_cost_distribution(
         max_cost=max_cost,
         exact_exceed_prob=exact_exceed,
         markov_bound=markov,
-        chernoff_mgf_bound=min(1.0, best_bound),
+        chernoff_mgf_bound=min(1.0, max(exact_floor, best_bound)),
         chernoff_optimal_t=best_t,
     )
 
@@ -291,34 +311,24 @@ def geometric_rus_tail_report(
     Each attempt costs `cost_per_attempt` and succeeds independently with probability `p`.
     Total attempts N ~ Geometric(p) on {1, 2, ...}, total cost C = N * cost_per_attempt.
     - Exact:   Pr(C > B) = (1 - p)^floor(B / c)
-    - Closed-form MGF for t with (1 - p) * exp(t * c) < 1:
-               E[exp(t * C)] = p * exp(t * c) / (1 - (1 - p) * exp(t * c))
+    - Closed-form MGF for z = exp(t) >= 1 with (1 - p) * z^c < 1:
+               E[z^C] = p * z^c / (1 - (1 - p) * z^c)
     """
+    _natural(budget, "budget")
     if not (0 < success_prob <= 1):
         raise ValueError("success_prob must be in (0, 1]")
-    if cost_per_attempt <= 0:
-        raise ValueError("cost_per_attempt must be > 0")
+    if type(cost_per_attempt) is not int or cost_per_attempt <= 0:
+        raise ValueError("cost_per_attempt must be a positive integer")
     fail_prob = Fraction(1) - success_prob
     k_allowed = budget // cost_per_attempt
     exact_exceed = fail_prob ** k_allowed
     expected_cost = Fraction(cost_per_attempt) / success_prob
 
-    # Optimal closed-form Chernoff bound for geometric MGF
-    p_f = float(success_prob)
-    q_f = float(fail_prob)
-    c = cost_per_attempt
-    # t_max where q * exp(t * c) < 1  => t < -ln(q) / c
-    t_sup = -math.log(q_f) / c if q_f > 0 else 10.0
-    best_chernoff = 1.0
-    best_t = 0.0
-    for i in range(1, 1000):
-        t = (i / 1000.0) * t_sup * 0.999
-        exp_tc = math.exp(t * c)
-        mgf = (p_f * exp_tc) / (1.0 - q_f * exp_tc)
-        bound = math.exp(-t * (budget + 1)) * mgf
-        if bound < best_chernoff:
-            best_chernoff = bound
-            best_t = t
+    # Exact rational Chernoff-MGF witness + conservative outward-rounded float upper bound
+    cert = certified_geometric_chernoff(success_prob, cost_per_attempt, budget)
+    exact_upper = cert.upper_bound
+    rounded_upper = min(1.0, max(_round_up_float(exact_exceed), _round_up_float(exact_upper)))
+    best_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
 
     truncated_dist: dict[int, Fraction] = {}
     for attempt in range(1, max_attempts_exact + 1):
@@ -333,8 +343,11 @@ def geometric_rus_tail_report(
         "expected_cost": str(expected_cost),
         "expected_cost_float": float(expected_cost),
         "exact_exceed_prob": str(exact_exceed),
-        "exact_exceed_prob_float": float(exact_exceed),
-        "chernoff_mgf_bound": min(1.0, best_chernoff),
+        "exact_exceed_prob_float": _round_up_float(exact_exceed),
+        "chernoff_mgf_bound": rounded_upper,
+        "chernoff_mgf_bound_exact": str(exact_upper),
+        "chernoff_witness_z": str(cert.chosen_z),
+        "chernoff_bound_policy": cert.grid_policy,
         "chernoff_optimal_t": best_t,
         "truncated_mass_covered": str(sum(truncated_dist.values(), Fraction(0))),
     }

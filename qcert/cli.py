@@ -161,23 +161,27 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 def _cmd_demo(args: argparse.Namespace) -> int:
     mode = args.scenario
-    if mode == "equal-mean":
-        ra, rb = benchmark_equal_mean_circuits(budget=args.budget)
-        print(json.dumps({"circuit_A": ra.to_dict(), "circuit_B": rb.to_dict()}, indent=2))
-    elif mode == "correlated":
-        rc = benchmark_correlated_bit(budget=args.budget)
-        print(json.dumps(rc.to_dict(), indent=2))
-    elif mode == "rus":
-        # Paetznick-Svore RUS: p = 5/8, 2 T-gates per attempt (or 1 attempt unit when cost=1)
-        report = geometric_rus_tail_report(
-            name="Paetznick_Svore_RUS_5_8",
-            success_prob=Fraction(5, 8),
-            cost_per_attempt=args.cost_per_attempt,
-            budget=args.budget,
-        )
-        print(json.dumps(report, indent=2))
-    else:
-        print(f"Unknown demo scenario: {mode}", file=sys.stderr)
+    try:
+        if mode == "equal-mean":
+            ra, rb = benchmark_equal_mean_circuits(budget=args.budget)
+            print(json.dumps({"circuit_A": ra.to_dict(), "circuit_B": rb.to_dict()}, indent=2))
+        elif mode == "correlated":
+            rc = benchmark_correlated_bit(budget=args.budget)
+            print(json.dumps(rc.to_dict(), indent=2))
+        elif mode == "rus":
+            # Paetznick-Svore RUS: p = 5/8, 2 T-gates per attempt (or 1 attempt unit when cost=1)
+            report = geometric_rus_tail_report(
+                name="Paetznick_Svore_RUS_5_8",
+                success_prob=Fraction(5, 8),
+                cost_per_attempt=args.cost_per_attempt,
+                budget=args.budget,
+            )
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"Unknown demo scenario: {mode}", file=sys.stderr)
+            return 2
+    except ValueError as exc:
+        print(f"Invalid demo parameters: {exc}", file=sys.stderr)
         return 2
     return 0
 
@@ -208,10 +212,15 @@ def _read_distribution(value: object) -> dict[int, Fraction]:
 
 
 def _read_candidate(
-    record: dict[str, object], budget: int, default_certificate_budget: int,
+    record: dict[str, object],
+    budget: int,
+    default_certificate_budget: int,
+    enclosing_budget: int | None = None,
 ) -> CandidateEvaluation:
     fields = dict(record)
     if "distribution" in fields:
+        if "budget" in fields:
+            raise ValueError("distribution candidates do not accept a fixed certificate budget field")
         dist = _read_distribution(fields.pop("distribution"))
         if "abort_distribution" in fields:
             fields["abort_dist"] = _read_distribution(fields.pop("abort_distribution"))
@@ -220,9 +229,21 @@ def _read_candidate(
                 fields[name] = _read_fraction(fields[name])
         return CandidateEvaluation.from_distributions(terminating_dist=dist, budget=budget, **fields)
 
-    certificate_budget = fields.pop("budget", default_certificate_budget)
-    if type(certificate_budget) is not int or certificate_budget < 0:
-        raise ValueError("certificate budget must be a nonnegative integer")
+    has_candidate_budget = "budget" in fields
+    candidate_budget = fields.pop("budget", None)
+    if has_candidate_budget:
+        if type(candidate_budget) is not int or candidate_budget < 0:
+            raise ValueError("certificate budget must be a nonnegative integer")
+        if enclosing_budget is not None and candidate_budget != enclosing_budget:
+            raise ValueError(
+                f"conflicting top-level budget ({enclosing_budget}) and candidate budget ({candidate_budget})"
+            )
+        certificate_budget = candidate_budget
+    elif enclosing_budget is not None:
+        certificate_budget = enclosing_budget
+    else:
+        certificate_budget = default_certificate_budget
+
     for name in ("expected_cost", "tail_prob"):
         bounds = fields.get(name)
         if bounds is None:
@@ -248,13 +269,36 @@ def _cmd_decide(args: argparse.Namespace) -> int:
                 source, parse_float=_read_fraction, parse_constant=_read_fraction,
                 object_pairs_hook=_unique_object,
             )
-        records = data["candidates"] if isinstance(data, dict) else data
+        enclosing_budget: int | None = None
+        if isinstance(data, dict):
+            extra_keys = set(data) - {"candidates", "budget"}
+            if extra_keys:
+                raise ValueError(f"unsupported top-level keys in candidate input: {sorted(extra_keys)}")
+            if "budget" in data:
+                raw_top_budget = data["budget"]
+                if type(raw_top_budget) is not int or raw_top_budget < 0:
+                    raise ValueError("top-level budget must be a nonnegative integer")
+                enclosing_budget = raw_top_budget
+            records = data["candidates"]
+        else:
+            records = data
         if not isinstance(records, list) or any(not isinstance(r, dict) for r in records):
             raise ValueError("input must contain an array of candidate objects")
 
         def evaluate(budget: int, alphas: tuple[Fraction, ...]) -> list[dict[str, object]]:
-            candidates = [_read_candidate(record, budget, args.budget) for record in records]
-            return [select_candidate(candidates, budget=budget, alpha=a) for a in alphas]
+            candidates = [
+                _read_candidate(record, budget, args.budget, enclosing_budget=enclosing_budget)
+                for record in records
+            ]
+            return [
+                select_candidate(
+                    candidates,
+                    budget=budget,
+                    alpha=a,
+                    allow_unmatched_input_trace=args.allow_unmatched_input_trace,
+                )
+                for a in alphas
+            ]
 
         report, = evaluate(args.budget, (alpha,))
         if args.sweep:
@@ -362,16 +406,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm.set_defaults(func=_cmd_demo)
 
     p_dc = sub.add_parser(
-        "decide", help="Apply the preregistered decision rule to candidate JSON.",
-        description="Read a candidate array or an object with a candidates array. Supply "
-        "expected_cost, tail_prob and a mass ledger, or supply a distribution of terminating "
-        "cost atoms with optional abort_distribution and input_trace.",
+        "decide", help="Select a candidate by expected cost subject to a tail-exceedance bound.",
+        description="Read a candidate array or an object with a candidates array (and optional "
+        "top-level certificate budget). Supply caller-asserted expected_cost, tail_prob, and a "
+        "mass ledger, or supply a distribution of terminating cost atoms with optional "
+        "abort_distribution and input_trace. Externally supplied bounds are caller assertions "
+        "unless backed by verified Lean proof provenance.",
     )
     p_dc.add_argument("--input", required=True, help="Candidate JSON file")
     p_dc.add_argument(
         "--sweep", action="store_true",
-        help="Include the preregistered B/alpha grid. A supplied tail certificate applies "
-        "only at its budget, defaulting to --budget.",
+        help="Include the standard B/alpha evaluation grid. A supplied tail certificate applies "
+        "only at its declared budget (defaulting to --budget when omitted).",
+    )
+    p_dc.add_argument(
+        "--allow-unmatched-input-trace", action="store_true",
+        help="Explicitly allow comparing unnormalized candidates with different input_trace values.",
     )
     p_dc.set_defaults(func=_cmd_decide)
 
