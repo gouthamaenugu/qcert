@@ -9,10 +9,12 @@ import pytest
 from qcert import cli
 from qcert.analysis.decision import CandidateEvaluation, select_candidate
 from qcert.analysis.tail_sim import (
+    analyze_cost_distribution,
     bocharov_fallback_distribution,
     certified_discrete_chernoff,
     certified_geometric_chernoff,
     conditional_stage_convolution,
+    geometric_rus_tail_report,
     truncated_distribution_bounds,
 )
 
@@ -352,3 +354,64 @@ def test_select_candidate_rejects_unmatched_input_trace_unless_explicitly_opted_
         "--allow-unmatched-input-trace",
     ]) == 0
     assert json.loads(capsys.readouterr().out)["selected_candidate"] == "small"
+
+
+def _parse_exact_rational(text: str) -> F:
+    if text.startswith("0x"):
+        num, _, den = text.partition("/")
+        return F(int(num, 16), int(den, 16) if den else 1)
+    return F(text)
+
+
+def test_python_api_certificate_budget_binding_prevents_false_feasibility():
+    ev = CandidateEvaluation.from_distributions("x", {12: 1}, 12)
+    assert ev.certificate_budget == 12
+    assert ev.tail_prob == (F(0), F(0))
+    mismatched = select_candidate([ev], budget=10, alpha=F(1, 20))
+    assert mismatched["decision_status"] == "UNRESOLVED"
+    assert mismatched["feasibility_established"] is False
+    assert mismatched["selected_candidate"] is None
+    assert mismatched["supported_only_selection"] is None
+    assert mismatched["candidates"][0]["tail_prob"] == (F(0), None)
+    assert mismatched["candidates"][0]["certificate_budget"] == 12
+    matched = select_candidate([ev], budget=12, alpha=F(1, 20))
+    assert matched["decision_status"] == "SELECTED"
+    assert matched["feasibility_established"] is True
+    assert matched["selected_candidate"] == "x"
+
+
+def test_rus_certain_success_and_large_budget_beyond_decimal_digit_limit(capsys):
+    below = geometric_rus_tail_report("certain", F(1), cost_per_attempt=2, budget=1)
+    at_cost = geometric_rus_tail_report("certain", F(1), cost_per_attempt=2, budget=2)
+    assert below["exact_exceed_prob"] == "1"
+    assert below["chernoff_mgf_bound"] == 1.0
+    assert below["chernoff_bound_policy"] == "deterministic_exact"
+    assert at_cost["exact_exceed_prob"] == "0"
+    assert at_cost["chernoff_mgf_bound"] == 0.0
+    assert at_cost["chernoff_bound_policy"] == "deterministic_exact"
+
+    assert cli.main(["demo", "rus", "--budget", "2000", "--cost-per-attempt", "1"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    exact = _parse_exact_rational(report["exact_exceed_prob"])
+    bound_exact = _parse_exact_rational(report["chernoff_mgf_bound_exact"])
+    assert exact == F(3, 8) ** 2000 > 0
+    assert bound_exact >= exact
+    assert float(report["chernoff_mgf_bound"]) > 0.0
+    assert F(float(report["chernoff_mgf_bound"])) >= bound_exact
+    assert report["chernoff_bound_optimality"] == "optimal_over_checked_grid"
+
+
+def test_finite_chernoff_no_underflow_no_overflow_and_rejects_misapplied_attempt_cost(capsys):
+    assert cli.main(["demo", "correlated", "--budget", "800"]) == 0
+    corr = json.loads(capsys.readouterr().out)
+    assert corr["exact_exceed_prob"] == "0"
+    assert float(corr["chernoff_mgf_bound"]) > 0.0
+    assert _parse_exact_rational(corr["chernoff_mgf_bound_exact"]) > 0
+    assert corr["chernoff_bound_optimality"] == "optimal_over_checked_grid"
+
+    high = analyze_cost_distribution("high_cost", {150: F(1)}, budget=149)
+    assert high.exact_exceed_prob == F(1)
+    assert high.chernoff_mgf_bound == 1.0
+
+    assert cli.main(["demo", "correlated", "--budget", "1", "--cost-per-attempt", "0"]) == 2
+    assert "rus" in capsys.readouterr().err

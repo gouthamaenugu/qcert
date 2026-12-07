@@ -16,10 +16,29 @@ permissions:
 jobs:
   build-and-smoke:
     runs-on: ubuntu-24.04
+    outputs:
+      build_sha: ${{ steps.source-binding.outputs.build_sha }}
+      wheel_sha256: ${{ steps.dist-digests.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ steps.dist-digests.outputs.sdist_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify checked-out source revision binding
+        id: source-binding
+        shell: bash
+        env:
+          QCERT_APPROVED_RELEASE_SHA: ${{ vars.QCERT_APPROVED_RELEASE_SHA }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          test "$HEAD_SHA" = "$GITHUB_SHA"
+          if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
+            [[ "$GITHUB_REF" == refs/tags/v* ]]
+            [[ "$QCERT_APPROVED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            test "$GITHUB_SHA" = "$QCERT_APPROVED_RELEASE_SHA"
+          fi
+          printf 'build_sha=%s\n' "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,6 +47,19 @@ jobs:
         run: |
           uv build
           python tests/test_packaging.py dist
+      - name: Record built distribution SHA-256 digests
+        id: dist-digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          wheel=( "$PWD"/dist/qcert-*.whl )
+          sdist=( "$PWD"/dist/qcert-*.tar.gz )
+          test "${#wheel[@]}" -eq 1
+          test "${#sdist[@]}" -eq 1
+          WHEEL_SHA="$(sha256sum "${wheel[0]}" | awk '{print $1}')"
+          SDIST_SHA="$(sha256sum "${sdist[0]}" | awk '{print $1}')"
+          printf 'wheel_sha256=%s\n' "$WHEEL_SHA" >> "$GITHUB_OUTPUT"
+          printf 'sdist_sha256=%s\n' "$SDIST_SHA" >> "$GITHUB_OUTPUT"
       - name: Smoke-test the installed wheel from an empty directory
         shell: bash
         run: |
@@ -79,13 +111,24 @@ jobs:
       # repository: gouthamaenugu/qcert
       # workflow: publish-pypi.yml
       # environment: pypi
-      - name: Check the release matches the Trusted Publisher binding
+      - name: Check the release matches the Trusted Publisher binding and approved SHA
         shell: bash
+        env:
+          QCERT_APPROVED_RELEASE_SHA: ${{ vars.QCERT_APPROVED_RELEASE_SHA }}
+          BUILD_SHA: ${{ needs.build-and-smoke.outputs.build_sha }}
+          WHEEL_SHA: ${{ needs.build-and-smoke.outputs.wheel_sha256 }}
+          SDIST_SHA: ${{ needs.build-and-smoke.outputs.sdist_sha256 }}
         run: |
+          set -euo pipefail
           test "$GITHUB_REPOSITORY" = "gouthamaenugu/qcert"
           test "${GITHUB_WORKFLOW_REF%@*}" = "$GITHUB_REPOSITORY/.github/workflows/publish-pypi.yml"
           [[ "$GITHUB_REF" == refs/tags/v* ]]
+          [[ "$QCERT_APPROVED_RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$GITHUB_SHA" = "$QCERT_APPROVED_RELEASE_SHA"
+          test "$GITHUB_SHA" = "$BUILD_SHA"
           version="${GITHUB_REF#refs/tags/v}"
           test -f "dist/qcert-$version.tar.gz"
           test -f "dist/qcert-$version-py3-none-any.whl"
+          test "$(sha256sum "dist/qcert-$version-py3-none-any.whl" | awk '{print $1}')" = "$WHEEL_SHA"
+          test "$(sha256sum "dist/qcert-$version.tar.gz" | awk '{print $1}')" = "$SDIST_SHA"
       - uses: pypa/gh-action-pypi-publish@release/v1

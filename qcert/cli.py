@@ -162,6 +162,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 def _cmd_demo(args: argparse.Namespace) -> int:
     mode = args.scenario
     try:
+        if mode != "rus" and args.cost_per_attempt is not None:
+            raise ValueError("--cost-per-attempt is only supported for the 'rus' demo")
         if mode == "equal-mean":
             ra, rb = benchmark_equal_mean_circuits(budget=args.budget)
             print(json.dumps({"circuit_A": ra.to_dict(), "circuit_B": rb.to_dict()}, indent=2))
@@ -170,10 +172,11 @@ def _cmd_demo(args: argparse.Namespace) -> int:
             print(json.dumps(rc.to_dict(), indent=2))
         elif mode == "rus":
             # Paetznick-Svore RUS: p = 5/8, 2 T-gates per attempt (or 1 attempt unit when cost=1)
+            cost_per_attempt = 2 if args.cost_per_attempt is None else args.cost_per_attempt
             report = geometric_rus_tail_report(
                 name="Paetznick_Svore_RUS_5_8",
                 success_prob=Fraction(5, 8),
-                cost_per_attempt=args.cost_per_attempt,
+                cost_per_attempt=cost_per_attempt,
                 budget=args.budget,
             )
             print(json.dumps(report, indent=2))
@@ -258,6 +261,7 @@ def _read_candidate(
             fields[name] = _read_fraction(fields[name])
     if certificate_budget != budget:
         fields["tail_prob"] = UNKNOWN_INTERVAL
+    fields["certificate_budget"] = certificate_budget
     return CandidateEvaluation(**fields)
 
 
@@ -337,6 +341,7 @@ def _msd_candidate(branch_cost: int, loop_guard_cost: int, budget: int) -> Candi
             "branch_cost": branch_cost,
             "loop_guard_cost": loop_guard_cost,
         },
+        certificate_budget=budget,
     )
 
 
@@ -402,7 +407,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_dm = sub.add_parser("demo", help="Run calibrated tail-risk & Chernoff-MGF demos.")
     p_dm.add_argument("scenario", choices=["equal-mean", "correlated", "rus"], default="rus", nargs="?")
     p_dm.add_argument("--budget", type=int, default=10, help="Gate or attempt budget B")
-    p_dm.add_argument("--cost-per-attempt", type=int, default=2, help="Cost per RUS attempt")
+    p_dm.add_argument(
+        "--cost-per-attempt", type=int, default=None,
+        help="Cost per RUS attempt (rus demo only; defaults to 2)",
+    )
     p_dm.set_defaults(func=_cmd_demo)
 
     p_dc = sub.add_parser(

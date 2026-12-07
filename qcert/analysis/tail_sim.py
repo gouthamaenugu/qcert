@@ -186,9 +186,19 @@ def truncated_distribution_bounds(
     return DistributionBounds((mean, mean_hi), (tail, tail + missing), missing)
 
 
+def _format_exact_fraction(value: Fraction) -> str:
+    """Format an exact Fraction losslessly, falling back to hex rationals past Python's decimal digit limit."""
+    try:
+        return str(value)
+    except ValueError:
+        if value.denominator == 1:
+            return hex(value.numerator)
+        return f"{hex(value.numerator)}/{hex(value.denominator)}"
+
+
 @dataclass(frozen=True)
 class TailReport:
-    """Exact and Chernoff-MGF resource risk profile for a discrete cost distribution."""
+    """Exact and certified grid-searched Chernoff-MGF resource risk profile for a discrete cost distribution."""
 
     name: str
     budget: int
@@ -199,22 +209,30 @@ class TailReport:
     exact_exceed_prob: Fraction
     markov_bound: float
     chernoff_mgf_bound: float
-    chernoff_optimal_t: float
+    chernoff_grid_t: float
+    chernoff_mgf_bound_exact: Fraction
+    chernoff_witness_z: Fraction
+    chernoff_bound_policy: str = "finite_513"
+    chernoff_bound_optimality: str = "optimal_over_checked_grid"
 
     def to_dict(self) -> dict[str, object]:
         return {
             "name": self.name,
             "budget": self.budget,
-            "distribution": {str(k): str(v) for k, v in sorted(self.distribution.items())},
-            "total_mass": str(self.total_mass),
-            "expected_cost": str(self.expected_cost),
+            "distribution": {str(k): _format_exact_fraction(v) for k, v in sorted(self.distribution.items())},
+            "total_mass": _format_exact_fraction(self.total_mass),
+            "expected_cost": _format_exact_fraction(self.expected_cost),
             "expected_cost_float": float(self.expected_cost),
             "max_cost": self.max_cost,
-            "exact_exceed_prob": str(self.exact_exceed_prob),
-            "exact_exceed_prob_float": float(self.exact_exceed_prob),
+            "exact_exceed_prob": _format_exact_fraction(self.exact_exceed_prob),
+            "exact_exceed_prob_float": _round_up_float(self.exact_exceed_prob),
             "markov_bound": self.markov_bound,
             "chernoff_mgf_bound": self.chernoff_mgf_bound,
-            "chernoff_optimal_t": self.chernoff_optimal_t,
+            "chernoff_mgf_bound_exact": _format_exact_fraction(self.chernoff_mgf_bound_exact),
+            "chernoff_witness_z": _format_exact_fraction(self.chernoff_witness_z),
+            "chernoff_bound_policy": self.chernoff_bound_policy,
+            "chernoff_bound_optimality": self.chernoff_bound_optimality,
+            "chernoff_grid_t": self.chernoff_grid_t,
         }
 
 
@@ -236,66 +254,39 @@ def _round_up_float(value: Fraction) -> float:
 def analyze_cost_distribution(
     name: str, dist: dict[int, Fraction], budget: int
 ) -> TailReport:
-    """Compute exact P(C > B), E[C], Markov bound, and optimal Chernoff-MGF bound."""
+    """Compute exact P(C > B), E[C], Markov bound, and certified grid-searched Chernoff-MGF bound."""
     _natural(budget, "budget")
     if not dist:
         raise ValueError("Cost distribution cannot be empty")
-    total_mass = sum(dist.values(), Fraction(0))
-    expected = sum((Fraction(k) * p for k, p in dist.items()), Fraction(0))
-    max_cost = max(dist.keys())
-    exact_exceed = sum((p for k, p in dist.items() if k > budget), Fraction(0))
+    atoms = _atoms(dist)
+    total_mass = sum(atoms.values(), Fraction(0))
+    expected = sum((Fraction(k) * p for k, p in atoms.items()), Fraction(0))
+    max_cost = max(atoms.keys())
+    exact_exceed = sum((p for k, p in atoms.items() if k > budget), Fraction(0))
 
     # Markov bound for strict > B: Pr(C >= B + 1) <= E[C] / (B + 1)
     markov = min(1.0, _round_up_float(expected / Fraction(budget + 1)))
 
-    # Certified rational Chernoff-MGF bound guarantees no underflow below exact_exceed
-    cert = certified_discrete_chernoff(dist, budget)
-    cert_upper_f = min(1.0, _round_up_float(cert.upper_bound))
-    best_bound = cert_upper_f
-    best_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
-    exact_floor = _round_up_float(exact_exceed)
-
-    # Grid + golden-section float refinement over t in [0, 5], clamped >= exact_floor
-    for i in range(1, 501):
-        t = i * 0.01
-        mgf = sum(float(p) * math.exp(t * k) for k, p in dist.items())
-        bound = math.exp(-t * (budget + 1)) * mgf
-        if exact_floor <= bound < best_bound:
-            best_bound = bound
-            best_t = t
-
-    # Local refinement around best_t
-    lo = max(0.0, best_t - 0.02)
-    hi = best_t + 0.02
-    phi = (1 + math.sqrt(5)) / 2
-    for _ in range(40):
-        c1 = hi - (hi - lo) / phi
-        c2 = lo + (hi - lo) / phi
-        f1 = math.exp(-c1 * (budget + 1)) * sum(float(p) * math.exp(c1 * k) for k, p in dist.items())
-        f2 = math.exp(-c2 * (budget + 1)) * sum(float(p) * math.exp(c2 * k) for k, p in dist.items())
-        if f1 < f2:
-            hi = c2
-        else:
-            lo = c1
-    t_opt = (lo + hi) / 2
-    f_opt = math.exp(-t_opt * (budget + 1)) * sum(
-        float(p) * math.exp(t_opt * k) for k, p in dist.items()
-    )
-    if exact_floor <= f_opt < best_bound:
-        best_bound = f_opt
-        best_t = t_opt
+    # Certified rational Chernoff-MGF witness (outward-rounded; never overflows or underflows to 0.0)
+    cert = certified_discrete_chernoff(atoms, budget)
+    cert_upper_f = min(1.0, max(_round_up_float(exact_exceed), _round_up_float(cert.upper_bound)))
+    grid_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
 
     return TailReport(
         name=name,
         budget=budget,
-        distribution=dist,
+        distribution=atoms,
         total_mass=total_mass,
         expected_cost=expected,
         max_cost=max_cost,
         exact_exceed_prob=exact_exceed,
         markov_bound=markov,
-        chernoff_mgf_bound=min(1.0, max(exact_floor, best_bound)),
-        chernoff_optimal_t=best_t,
+        chernoff_mgf_bound=cert_upper_f,
+        chernoff_grid_t=grid_t,
+        chernoff_mgf_bound_exact=cert.upper_bound,
+        chernoff_witness_z=cert.chosen_z,
+        chernoff_bound_policy=cert.grid_policy,
+        chernoff_bound_optimality="optimal_over_checked_grid" if cert.optimal_over_checked_grid else "provided",
     )
 
 
@@ -310,46 +301,60 @@ def geometric_rus_tail_report(
 
     Each attempt costs `cost_per_attempt` and succeeds independently with probability `p`.
     Total attempts N ~ Geometric(p) on {1, 2, ...}, total cost C = N * cost_per_attempt.
-    - Exact:   Pr(C > B) = (1 - p)^floor(B / c)
-    - Closed-form MGF for z = exp(t) >= 1 with (1 - p) * z^c < 1:
+    - Exact:   Pr(C > B) = (1 - p)^floor(B / c) for 0 < p < 1, and 1[c > B] for p = 1.
+    - Closed-form MGF for 0 < p < 1 and z = exp(t) >= 1 with (1 - p) * z^c < 1:
                E[z^C] = p * z^c / (1 - (1 - p) * z^c)
     """
     _natural(budget, "budget")
-    if not (0 < success_prob <= 1):
+    p = _rational(success_prob, "success_prob")
+    if not (0 < p <= 1):
         raise ValueError("success_prob must be in (0, 1]")
     if type(cost_per_attempt) is not int or cost_per_attempt <= 0:
         raise ValueError("cost_per_attempt must be a positive integer")
-    fail_prob = Fraction(1) - success_prob
+    fail_prob = Fraction(1) - p
     k_allowed = budget // cost_per_attempt
-    exact_exceed = fail_prob ** k_allowed
-    expected_cost = Fraction(cost_per_attempt) / success_prob
+    expected_cost = Fraction(cost_per_attempt) / p
 
-    # Exact rational Chernoff-MGF witness + conservative outward-rounded float upper bound
-    cert = certified_geometric_chernoff(success_prob, cost_per_attempt, budget)
-    exact_upper = cert.upper_bound
-    rounded_upper = min(1.0, max(_round_up_float(exact_exceed), _round_up_float(exact_upper)))
-    best_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
-
-    truncated_dist: dict[int, Fraction] = {}
-    for attempt in range(1, max_attempts_exact + 1):
-        truncated_dist[attempt * cost_per_attempt] = (fail_prob ** (attempt - 1)) * success_prob
+    if p == 1:
+        exact_exceed = Fraction(1) if cost_per_attempt > budget else Fraction(0)
+        exact_upper = exact_exceed
+        rounded_upper = float(exact_exceed)
+        witness_z_out: str | None = None
+        bound_policy = "deterministic_exact"
+        bound_optimality = "exact"
+        grid_t: float | None = None
+        truncated_dist: dict[int, Fraction] = {cost_per_attempt: Fraction(1)}
+    else:
+        exact_exceed = fail_prob ** k_allowed
+        cert = certified_geometric_chernoff(p, cost_per_attempt, budget)
+        exact_upper = cert.upper_bound
+        rounded_upper = min(1.0, max(_round_up_float(exact_exceed), _round_up_float(exact_upper)))
+        witness_z_out = _format_exact_fraction(cert.chosen_z)
+        bound_policy = cert.grid_policy
+        bound_optimality = "optimal_over_checked_grid" if cert.optimal_over_checked_grid else "provided"
+        grid_t = math.log(float(cert.chosen_z)) if cert.chosen_z > 1 else 0.0
+        truncated_dist = {
+            attempt * cost_per_attempt: (fail_prob ** (attempt - 1)) * p
+            for attempt in range(1, max_attempts_exact + 1)
+        }
 
     return {
         "name": name,
-        "success_prob": str(success_prob),
+        "success_prob": _format_exact_fraction(p),
         "cost_per_attempt": cost_per_attempt,
         "budget": budget,
         "attempts_within_budget": k_allowed,
-        "expected_cost": str(expected_cost),
+        "expected_cost": _format_exact_fraction(expected_cost),
         "expected_cost_float": float(expected_cost),
-        "exact_exceed_prob": str(exact_exceed),
+        "exact_exceed_prob": _format_exact_fraction(exact_exceed),
         "exact_exceed_prob_float": _round_up_float(exact_exceed),
         "chernoff_mgf_bound": rounded_upper,
-        "chernoff_mgf_bound_exact": str(exact_upper),
-        "chernoff_witness_z": str(cert.chosen_z),
-        "chernoff_bound_policy": cert.grid_policy,
-        "chernoff_optimal_t": best_t,
-        "truncated_mass_covered": str(sum(truncated_dist.values(), Fraction(0))),
+        "chernoff_mgf_bound_exact": _format_exact_fraction(exact_upper),
+        "chernoff_witness_z": witness_z_out,
+        "chernoff_bound_policy": bound_policy,
+        "chernoff_bound_optimality": bound_optimality,
+        "chernoff_grid_t": grid_t,
+        "truncated_mass_covered": _format_exact_fraction(sum(truncated_dist.values(), Fraction(0))),
     }
 
 

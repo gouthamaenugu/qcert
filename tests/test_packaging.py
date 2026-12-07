@@ -59,16 +59,23 @@ def test_pypi_workflow_gates_and_permissions():
     assert re.search(r"(?m)^    environment:\n      name: pypi$", publish)
     assert "pypa/gh-action-pypi-publish" not in triggers_and_permissions + build
     assert "pypa/gh-action-pypi-publish@release/v1" in publish
+    assert "QCERT_APPROVED_RELEASE_SHA" in build
+    assert "QCERT_APPROVED_RELEASE_SHA" in publish
+    assert 'test "$GITHUB_SHA" = "$BUILD_SHA"' in publish
 
 
 def test_release_docs():
     readme = (ROOT / "README.md").read_text()
-    launch_kit = (ROOT / "LAUNCH_KIT_V01.md").read_text()
-    for text in (readme, launch_kit):
-        assert "qcert verify --docker" in text
-        assert "SANDBOXED_KERNEL_REPLAY" in text
-        assert "LOCAL_ELABORATION_AUDIT" in text
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    for text in (readme, changelog):
         assert not re.search(r"\b(?:TODO|TBD)\b", text, re.IGNORECASE)
+    for token in (
+        "qcert verify --docker",
+        "SANDBOXED_KERNEL_REPLAY",
+        "LOCAL_ELABORATION_AUDIT",
+    ):
+        assert token in readme
+        assert token in changelog
     for command in (
         "uv pip install qcert",
         "qcert demo rus --budget 3 --cost-per-attempt 1",
@@ -117,6 +124,10 @@ def verify_distributions(dist: Path) -> None:
         names = set(sdist.getnames())
         for excluded in ("tailbounds_certificate.json", "LAUNCH_KIT_V01.md", "RELEASE_NOTES_v0.2.0.md"):
             assert f"{prefix}/{excluded}" not in names, f"Unexpected excluded file in sdist: {excluded}"
+        assert not any(
+            name == f"{prefix}/dist" or name.startswith(f"{prefix}/dist_") or "/dist_" in name
+            for name in names
+        ), f"Unexpected dist_* entries in sdist: {sorted(n for n in names if 'dist_' in n)}"
         license_file = sdist.extractfile(f"{prefix}/LICENSE")
         assert license_file is not None and license_file.read() == license_bytes
 

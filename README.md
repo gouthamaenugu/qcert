@@ -47,9 +47,10 @@ expected-cost candidate whose tail exceedance satisfies $\Pr(C > B) \le \alpha$
 (falling back to the smallest certified tail upper bound when all candidates are
 certified infeasible, with explicit mass-ledger accounting and `UNRESOLVED` for
 ambiguous or overlapping bounds). All compared candidates must share matching
-`input_trace` (unless `--allow-unmatched-input-trace` is explicitly passed), and
-externally supplied `expected_cost`/`tail_prob` fields are caller assertions
-unless backed by verified Lean proof provenance:
+`input_trace` (unless `--allow-unmatched-input-trace` is explicitly passed),
+and the caller is responsible for ensuring compared candidates evaluate the
+same initial state and cost model. Externally supplied `expected_cost`/`tail_prob`
+fields are caller assertions unless backed by verified Lean proof provenance:
 
 ```bash
 qcert compare --family brs --budget 10 --alpha 0.05

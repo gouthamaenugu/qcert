@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from typing import Literal, cast
 
@@ -48,6 +48,7 @@ class CandidateEvaluation:
     expectation_convention: ExpectationConvention = "executed_control_cost"
     status: CandidateStatus = "certified"
     cert_metadata: dict[str, object] = field(default_factory=dict)
+    certificate_budget: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.candidate_id, str) or not self.candidate_id.strip():
@@ -56,6 +57,8 @@ class CandidateEvaluation:
             raise ValueError("unknown candidate status")
         if self.expectation_convention not in ("terminating_output", "executed_control_cost"):
             raise ValueError("unknown expectation convention")
+        if self.certificate_budget is not None:
+            _natural(self.certificate_budget, "certificate_budget")
         for name in MASS_FIELDS:
             mass = _rational(getattr(self, name), name)
             if not 0 <= mass <= 1:
@@ -112,6 +115,7 @@ class CandidateEvaluation:
             candidate_id, bounds.expected_cost, bounds.tail_prob, trace, terminating,
             abort, nonterm, residual, expectation_convention,
             cert_metadata={} if cert_metadata is None else cert_metadata,
+            certificate_budget=budget,
         )
 
     @property
@@ -169,15 +173,22 @@ def select_candidate(
     if not 0 <= alpha <= 1:
         raise ValueError("alpha must be in [0, 1]")
     ordered = sorted(candidates, key=lambda c: c.candidate_id)
-    labels = {c.candidate_id: _tail_status(c, alpha) for c in ordered}
-    if len(labels) != len(ordered):
+    if len({c.candidate_id for c in ordered}) != len(ordered):
         raise ValueError("candidate_id values must be unique")
     if not allow_unmatched_input_trace and len({c.input_trace for c in ordered}) > 1:
         raise ValueError(
             "candidates must share the same input_trace (pass allow_unmatched_input_trace=True to override)"
         )
+    # Bind each candidate's tail certificate strictly to its declared certificate_budget.
+    evaluated = [
+        replace(c, tail_prob=UNKNOWN_INTERVAL)
+        if c.certificate_budget is not None and c.certificate_budget != budget
+        else c
+        for c in ordered
+    ]
+    labels = {c.candidate_id: _tail_status(c, alpha) for c in evaluated}
 
-    certified = [c for c in ordered if c.status == "certified"]
+    certified = [c for c in evaluated if c.status == "certified"]
     feasible = [c for c in certified if labels[c.candidate_id] == "feasible"]
     supported_selection = None
     if not certified:
@@ -194,7 +205,7 @@ def select_candidate(
         supported_selection, reason = _compare_expected_cost(tied)
 
     reasons = [reason] if reason else []
-    if len(certified) != len(ordered):
+    if len(certified) != len(evaluated):
         reasons.append("uncertified_candidates")
     strict_status = "UNRESOLVED" if reasons else "SELECTED"
     return {
@@ -212,6 +223,6 @@ def select_candidate(
                 "tail_status": labels[c.candidate_id],
                 "feasibility_established": labels[c.candidate_id] == "feasible",
             }
-            for c in ordered
+            for c in evaluated
         ],
     }
