@@ -1,5 +1,10 @@
 # qcert
 
+[![CI](https://github.com/gouthamaenugu/qcert/actions/workflows/ci.yml/badge.svg)](https://github.com/gouthamaenugu/qcert/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/qcert.svg)](https://pypi.org/project/qcert/)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+
 qcert converts supported OpenQASM 3 circuits to Lean 4 modules for
 [Google DeepMind's formal-quantum-computation library](https://github.com/google-deepmind/formal-quantum-computation)
 and extracts supported static Lean `Circuit n` definitions back to OpenQASM 3.
