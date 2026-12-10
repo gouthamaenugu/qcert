@@ -2,6 +2,12 @@
 
 All notable changes to `qcert` are documented in this file.
 
+## [0.2.1] - 2026-12-09
+
+### Added
+- `CITATION.cff` software citation metadata and Zenodo archival DOI release support.
+- README CI, PyPI, Apache-2.0 license, and Python 3.11+ status badges.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

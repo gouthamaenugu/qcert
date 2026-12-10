@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "qcert: Bidirectional OpenQASM 3 / Qiskit / Cirq to Lean 4 Quantum Circuit Compiler, Tail-Risk Analyzer, and Kernel Certificate Verifier"
+authors:
+  - family-names: "Aenugu"
+    given-names: "Goutham Reddy"
+repository-code: "https://github.com/gouthamaenugu/qcert"
+url: "https://github.com/gouthamaenugu/qcert"
+license: Apache-2.0
+version: "0.2.1"
+date-released: "2026-12-09"
+abstract: "Zero-dependency Python compiler and verifier converting OpenQASM 3, Qiskit, and Cirq circuits to and from Google DeepMind's Lean 4 formal-quantum-computation library, with exact rational tail-risk analysis and sandboxed kernel certificate verification."
