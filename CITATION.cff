@@ -10,4 +10,12 @@ url: "https://github.com/gouthamaenugu/qcert"
 license: Apache-2.0
 version: "0.2.1"
 date-released: "2026-12-09"
+doi: "10.5281/zenodo.25037759"
+identifiers:
+  - description: "Concept DOI (all versions — always resolves to latest release on Zenodo)"
+    type: doi
+    value: "10.5281/zenodo.25037759"
+  - description: "Version v0.2.1 archived snapshot on Zenodo"
+    type: doi
+    value: "10.5281/zenodo.25037760"
 abstract: "Zero-dependency Python compiler and verifier converting OpenQASM 3, Qiskit, and Cirq circuits to and from Google DeepMind's Lean 4 formal-quantum-computation library, with exact rational tail-risk analysis and sandboxed kernel certificate verification."
