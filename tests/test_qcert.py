@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from qcert import __version__
 from qcert.analysis.tail_sim import (
     benchmark_correlated_bit,
     benchmark_equal_mean_circuits,
@@ -127,6 +128,29 @@ def test_parse_axioms_helper() -> None:
     parsed = parse_axioms(sample)
     assert parsed["BellT.t_count_eq"] == []
     assert set(parsed["TailBounds.chernoff"]) == {"propext", "Classical.choice", "Quot.sound"}
+
+
+def test_cli_transpile_missing_input_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli_main(["transpile", "missing.qasm"])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "Could not read missing.qasm" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_cli_extract_missing_input_returns_2(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli_main(["extract", "missing.lean"])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "Could not read missing.lean" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_cli_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        cli_main(["--version"])
+    assert excinfo.value.code == 0
+    assert capsys.readouterr().out.strip() == f"qcert {__version__}"
 
 
 def test_cli_demo_smoke(capsys: pytest.CaptureFixture[str]) -> None:

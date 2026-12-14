@@ -20,6 +20,7 @@ from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
+from qcert import __version__
 from qcert.analysis.decision import (
     MASS_FIELDS,
     UNKNOWN_INTERVAL,
@@ -50,8 +51,18 @@ _MSD_SUCCESS = Fraction(13, 16)
 _MSD_CONTROL_COSTS = ((0, 0), (1, 1), (2, 2), (4, 4))
 
 
+def _read_input_file(path: str) -> str | None:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"Could not read {path}: {exc}", file=sys.stderr)
+        return None
+
+
 def _cmd_transpile(args: argparse.Namespace) -> int:
-    src = Path(args.input).read_text(encoding="utf-8")
+    src = _read_input_file(args.input)
+    if src is None:
+        return 2
     name = args.namespace or Path(args.input).stem
     ir = parse_openqasm(src, name=name)
     lean_code = emit_lean4(ir, namespace=name)
@@ -87,7 +98,9 @@ def _cmd_extract(args: argparse.Namespace) -> int:
     if args.input is None or args.repo is not None:
         print("Use extract FILE or extract --discoveries --repo PATH.", file=sys.stderr)
         return 2
-    src = Path(args.input).read_text(encoding="utf-8")
+    src = _read_input_file(args.input)
+    if src is None:
+        return 2
     circuits = extract_circuits_from_lean(src)
     if not circuits:
         print(f"No `Circuit n` definitions found in {args.input}", file=sys.stderr)
@@ -396,6 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="qcert",
         description="OpenQASM 3 / Qiskit / Cirq <-> DeepMind Lean 4 compiler & verifier.",
     )
+    p.add_argument("--version", action="version", version=f"qcert {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_tr = sub.add_parser("transpile", help="Lower OpenQASM 2/3 into DeepMind Lean 4.")
